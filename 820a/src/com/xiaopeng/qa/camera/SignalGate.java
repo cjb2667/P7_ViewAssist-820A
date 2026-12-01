@@ -7,7 +7,9 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,6 +21,9 @@ public final class SignalGate {
     private static final long CAMERA_POLL_MS = 1500;
     private static final long FOCUS_POLL_MS = 800;
     private static final long OFF_DEBOUNCE_MS = 2500;
+    private static final long LINK_POLL_MS = 200;
+    private static final long IDLE_POLL_MS = 500;
+    private static final long WATCHDOG_MS = 200;
     private static final String CMD_CAR =
             "dumpsys car_service | grep -E 'lastEvent: ?Property=(BCM_LRTURNLAMP_ACTIVE_ST|BCM_(L|R)TURNLAMP_ST|VCU_CURRENT_GEARLEV|AVM_DISPLAY_MODE|SCU_BSD_(LEFT|RIGHT)_WARNING)'";
     private static final String CMD_FOCUS =
@@ -44,42 +49,64 @@ public final class SignalGate {
     private final AdbClient adb;
     private final Method signalChanged;
     private final Method hideOverlay;
-    private final Thread thread;
+    private final Thread carThread;
+    private final Thread cameraThread;
+    private final Thread focusThread;
+    private final AtomicBoolean updatePending = new AtomicBoolean();
     private volatile boolean linkEnabled;
     private volatile CarState car;
     private volatile long adbAt;
-    private volatile long cameraAt;
-    private volatile boolean cameraBusy;
+    private volatile CameraState camera;
     private volatile long focusAt;
     private volatile String focus = "";
     private String displayedTurn;
     private boolean turnWasActive;
 
-    private final Runnable updateOverlay = new Runnable() {
+    private final Runnable onSample = () -> {
+        updatePending.set(false);
+        updateOverlay();
+    };
+
+    private final Runnable watchdog = new Runnable() {
         @Override
         public void run() {
-            if (current != SignalGate.this) {
-                return;
+            if (current == SignalGate.this) {
+                updateOverlay();
+                MAIN.postDelayed(this, WATCHDOG_MS);
             }
-            CarState state = freshCar();
-            boolean allowed = state != null && canUseCamera(service);
-            String turn = allowed && linkEnabled ? state.turn : null;
-            if (!allowed || (turn == null && displayedTurn != null)) {
-                hide();
-            }
-            if (linkEnabled && state != null && state.turn == null && !state.hazard && turnWasActive) {
-                sendSignal(null, false);
-                turnWasActive = false;
-            }
-            if (turn != null && !turn.equals(displayedTurn)) {
-                turnWasActive = true;
-                sendSignal(turn, true);
-            }
-            displayedTurn = turn;
-            SideWarning.update(service);
-            MAIN.postDelayed(this, 200);
         }
     };
+
+    private void notifySample() {
+        if (current == this && updatePending.compareAndSet(false, true)) {
+            MAIN.post(onSample);
+        }
+    }
+
+    private void updateOverlay() {
+        if (current != this) {
+            return;
+        }
+        CarState state = freshCar();
+        boolean allowed = state != null && canUseCamera(service);
+        String turn = allowed && linkEnabled ? state.turn : null;
+        if (!allowed || (turn == null && displayedTurn != null)) {
+            hide();
+        }
+        if (linkEnabled && state != null && state.turn == null && !state.hazard && turnWasActive) {
+            sendSignal(null, false);
+            turnWasActive = false;
+        }
+        if (turn != null && !turn.equals(displayedTurn)) {
+            turnWasActive = true;
+            Log.i(TAG, "转向触发 direction=" + turn
+                    + " 车身查询=" + (state.receivedAt - state.at) + "ms"
+                    + " 主线程派发=" + (SystemClock.elapsedRealtime() - state.receivedAt) + "ms");
+            sendSignal(turn, true);
+        }
+        displayedTurn = turn;
+        SideWarning.update(service);
+    }
 
     private SignalGate(Context service, AdbClient adb) throws ReflectiveOperationException {
         this.service = service;
@@ -87,8 +114,15 @@ public final class SignalGate {
         signalChanged = service.getClass().getMethod("onSignalChanged", String.class, boolean.class);
         hideOverlay = service.getClass().getDeclaredMethod("hideOverlayAndCamera");
         hideOverlay.setAccessible(true);
-        thread = new Thread(this::poll, "CameraAssist-VehicleState");
+        carThread = worker(this::pollCar, "CameraAssist-VehicleState");
+        cameraThread = worker(this::pollCamera, "CameraAssist-CameraState");
+        focusThread = worker(this::pollFocus, "CameraAssist-WindowState");
+    }
+
+    private static Thread worker(Runnable task, String name) {
+        Thread thread = new Thread(task, name);
         thread.setDaemon(true);
+        return thread;
     }
 
     public static void attach(Context service, AdbClient adb) {
@@ -96,8 +130,10 @@ public final class SignalGate {
         try {
             SignalGate gate = new SignalGate(service, adb);
             current = gate;
-            gate.thread.start();
-            MAIN.post(gate.updateOverlay);
+            gate.carThread.start();
+            gate.cameraThread.start();
+            gate.focusThread.start();
+            MAIN.postDelayed(gate.watchdog, WATCHDOG_MS);
         } catch (ReflectiveOperationException e) {
             Log.e(TAG, "无法初始化车辆状态巡检", e);
         }
@@ -107,9 +143,12 @@ public final class SignalGate {
         SignalGate gate = current;
         current = null;
         if (gate != null) {
-            MAIN.removeCallbacks(gate.updateOverlay);
+            MAIN.removeCallbacks(gate.onSample);
+            MAIN.removeCallbacks(gate.watchdog);
             gate.adb.close();
-            gate.thread.interrupt();
+            gate.carThread.interrupt();
+            gate.cameraThread.interrupt();
+            gate.focusThread.interrupt();
         }
         RearMirror.stopForService();
     }
@@ -130,6 +169,7 @@ public final class SignalGate {
             gate.linkEnabled = enabled;
             gate.displayedTurn = null;
             gate.turnWasActive = false;
+            gate.notifySample();
         }
     }
 
@@ -137,6 +177,7 @@ public final class SignalGate {
         SignalGate gate = current;
         if (gate != null) {
             gate.displayedTurn = null;
+            gate.notifySample();
         }
     }
 
@@ -154,7 +195,7 @@ public final class SignalGate {
 
     public static boolean canUseCamera(Context context) {
         SignalGate gate = current;
-        if (gate == null || !gate.hasCameraStatus() || gate.cameraBusy) {
+        if (gate == null || !gate.cameraAvailable()) {
             return false;
         }
         CarState state = gate.freshCar();
@@ -165,7 +206,7 @@ public final class SignalGate {
 
     public static boolean canUseRearCamera(Context context) {
         SignalGate gate = current;
-        if (gate == null || !gate.hasCameraStatus() || gate.cameraBusy) {
+        if (gate == null || !gate.cameraAvailable()) {
             return false;
         }
         CarState state = gate.freshCar();
@@ -175,7 +216,7 @@ public final class SignalGate {
 
     public static boolean factoryActiveNow() {
         SignalGate gate = current;
-        return gate == null || !gate.hasCameraStatus() || gate.cameraBusy;
+        return gate == null || !gate.cameraAvailable();
     }
 
     public static boolean isDriveNow() {
@@ -235,8 +276,9 @@ public final class SignalGate {
         return state != null && fresh(state.at, CAR_MAX_AGE_MS) ? state : null;
     }
 
-    private boolean hasCameraStatus() {
-        return fresh(cameraAt, CAMERA_MAX_AGE_MS)
+    private boolean cameraAvailable() {
+        CameraState state = camera;
+        return state != null && !state.busy && fresh(state.at, CAMERA_MAX_AGE_MS)
                 && !"com.xiaopeng.xmart.camera".equals(foregroundPackage());
     }
 
@@ -244,67 +286,76 @@ public final class SignalGate {
         return at > 0 && SystemClock.elapsedRealtime() - at <= maxAge;
     }
 
-    private void poll() {
-        long lastCamera = 0;
-        long lastFocus = 0;
+    private void pollCar() {
         boolean permissionsChecked = false;
         while (current == this) {
+            long startedAt = SystemClock.elapsedRealtime();
             try {
-                long now = SystemClock.elapsedRealtime();
-                if (lastCamera == 0 || now - lastCamera >= CAMERA_POLL_MS) {
-                    lastCamera = now;
-                    refreshCamera();
-                }
-                if (lastFocus == 0 || now - lastFocus >= FOCUS_POLL_MS) {
-                    lastFocus = now;
-                    refreshFocus();
-                }
-                long requestedAt = SystemClock.elapsedRealtime();
-                String output = adb.exec(CMD_CAR);
-                adbAt = SystemClock.elapsedRealtime();
-                car = parseCar(output, requestedAt, freshCar());
+                String output = adb.exec(CMD_CAR, CAR_MAX_AGE_MS);
+                long receivedAt = SystemClock.elapsedRealtime();
+                adbAt = receivedAt;
+                car = parseCar(output, startedAt, receivedAt, freshCar());
+                notifySample();
                 if (!permissionsChecked && current == this) {
                     adb.grantPermissions(service);
                     permissionsChecked = true;
                     Log.i(TAG, "ADB 已连接，车辆状态巡检已启动");
                 }
-            } catch (Exception e) {
+            } catch (IOException | NumberFormatException e) {
                 adbAt = 0;
                 car = null;
-                cameraAt = 0;
-                focusAt = 0;
-                lastCamera = 0;
-                lastFocus = 0;
                 permissionsChecked = false;
+                notifySample();
             }
-            try {
-                Thread.sleep(linkEnabled ? 250 : 500);
-            } catch (InterruptedException e) {
+            if (!waitForNextSample(startedAt, linkEnabled ? LINK_POLL_MS : IDLE_POLL_MS)) {
                 return;
             }
         }
     }
 
-    private void refreshCamera() throws Exception {
-        long requestedAt = SystemClock.elapsedRealtime();
-        String output = adb.exec(CMD_CAMERA);
-        Matcher clients = CLIENT.matcher(output);
-        boolean busy = false;
-        boolean recognized = output.contains("Service global info")
-                || output.contains("Active Camera Clients") || output.contains("Camera service");
-        while (clients.find()) {
-            recognized = true;
-            if (!service.getPackageName().equals(clients.group(1))) {
-                busy = true;
+    private void pollCamera() {
+        while (current == this) {
+            long startedAt = SystemClock.elapsedRealtime();
+            try {
+                String output = adb.exec(CMD_CAMERA, 2500);
+                Matcher clients = CLIENT.matcher(output);
+                boolean recognized = output.contains("Service global info")
+                        || output.contains("Active Camera Clients") || output.contains("Camera service");
+                boolean busy = false;
+                while (clients.find()) {
+                    recognized = true;
+                    if (!service.getPackageName().equals(clients.group(1))) {
+                        busy = true;
+                    }
+                }
+                camera = recognized ? new CameraState(startedAt, busy) : null;
+            } catch (IOException e) {
+                camera = null;
+            }
+            notifySample();
+            if (!waitForNextSample(startedAt, CAMERA_POLL_MS)) {
+                return;
             }
         }
-        cameraBusy = busy;
-        cameraAt = recognized ? requestedAt : 0;
     }
 
-    private void refreshFocus() throws Exception {
-        long requestedAt = SystemClock.elapsedRealtime();
-        String output = adb.exec(CMD_FOCUS);
+    private void pollFocus() {
+        while (current == this) {
+            long startedAt = SystemClock.elapsedRealtime();
+            try {
+                refreshFocus(startedAt);
+            } catch (IOException e) {
+                focusAt = 0;
+            }
+            notifySample();
+            if (!waitForNextSample(startedAt, FOCUS_POLL_MS)) {
+                return;
+            }
+        }
+    }
+
+    private void refreshFocus(long startedAt) throws IOException {
+        String output = adb.exec(CMD_FOCUS, 1200);
         Matcher matcher = FOCUS.matcher(output);
         if (!matcher.find()) {
             matcher = RESUMED.matcher(output);
@@ -314,10 +365,21 @@ public final class SignalGate {
             }
         }
         focus = matcher.group(1);
-        focusAt = requestedAt;
+        focusAt = startedAt;
     }
 
-    private static CarState parseCar(String output, long now, CarState previous) {
+    private static boolean waitForNextSample(long startedAt, long interval) {
+        try {
+            // 慢查询结束后留出短间隔，避免车机繁忙时连续发命令。
+            Thread.sleep(Math.max(40, interval - (SystemClock.elapsedRealtime() - startedAt)));
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static CarState parseCar(String output, long now, long receivedAt, CarState previous) {
         int gear = value(GEAR, output);
         if (gear < 1 || gear > 4) {
             return null;
@@ -338,7 +400,7 @@ public final class SignalGate {
             hazard = previous.hazard;
             activeAt = previous.activeAt;
         }
-        return new CarState(now, gear, turn, hazard, activeAt, value(MODE, output),
+        return new CarState(now, receivedAt, gear, turn, hazard, activeAt, value(MODE, output),
                 value(BSD_LEFT, output) == 1, value(BSD_RIGHT, output) == 1);
     }
 
@@ -367,8 +429,19 @@ public final class SignalGate {
         }
     }
 
+    private static final class CameraState {
+        final long at;
+        final boolean busy;
+
+        CameraState(long at, boolean busy) {
+            this.at = at;
+            this.busy = busy;
+        }
+    }
+
     private static final class CarState {
         final long at;
+        final long receivedAt;
         final int gear;
         final String turn;
         final boolean hazard;
@@ -377,9 +450,10 @@ public final class SignalGate {
         final boolean bsdLeft;
         final boolean bsdRight;
 
-        CarState(long at, int gear, String turn, boolean hazard, long activeAt, int mode,
-                boolean bsdLeft, boolean bsdRight) {
+        CarState(long at, long receivedAt, int gear, String turn, boolean hazard, long activeAt,
+                int mode, boolean bsdLeft, boolean bsdRight) {
             this.at = at;
+            this.receivedAt = receivedAt;
             this.gear = gear;
             this.turn = turn;
             this.hazard = hazard;

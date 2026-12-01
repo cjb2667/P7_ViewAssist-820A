@@ -10,6 +10,7 @@ import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.TextureView;
 import android.view.View;
@@ -35,6 +36,7 @@ public final class Camera1Preview {
     private static final int AVM_CAMERA_ID = 2;
     private static final int SIDE_MODE = 8;
     private static final int MANUAL_MODE = 22;
+    private static final long PREVIEW_TIMEOUT_MS = 3000;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -42,6 +44,7 @@ public final class Camera1Preview {
     private static Camera sCamera;
     private static TextureView sTextureView;
     private static String sDirection;
+    private static PreviewStart sPendingPreview;
     private static int sWidth = 1280;
     private static int sHeight = 720;
     private static Method sServiceLogMethod;
@@ -64,6 +67,7 @@ public final class Camera1Preview {
             return true;
         }
 
+        long requestedAt = SystemClock.elapsedRealtime();
         RearMirror.hide();
         release();
         sContext = context;
@@ -72,7 +76,9 @@ public final class Camera1Preview {
         applyRoundedCorners(textureView);
         setRootVisible(false);
         try {
+            long openingAt = SystemClock.elapsedRealtime();
             Camera camera = Camera.open(AVM_CAMERA_ID);
+            long openedAt = SystemClock.elapsedRealtime();
             sCamera = camera;
             if (camera == null) {
                 return false;
@@ -82,12 +88,18 @@ public final class Camera1Preview {
                 release();
                 return false;
             }
+            long configuredAt = SystemClock.elapsedRealtime();
             camera.setErrorCallback((error, failedCamera) -> MAIN.post(() -> {
                 if (failedCamera == sCamera) {
                     SignalGate.requestHide("AVM 预览已中断");
                 }
             }));
-            startPreviewWhenReady(camera, textureView);
+            Log.i(TAG, "侧视打开 direction=" + direction
+                    + " 让位和准备=" + (openingAt - requestedAt) + "ms"
+                    + " 打开相机=" + (openedAt - openingAt) + "ms"
+                    + " 设置视角=" + (configuredAt - openedAt) + "ms");
+            sPendingPreview = new PreviewStart(camera, textureView, configuredAt);
+            sPendingPreview.start();
             return true;
         } catch (Exception e) {
             log("无法打开 AVM 摄像头：" + e);
@@ -102,6 +114,11 @@ public final class Camera1Preview {
 
     /** 让位时仅释放自己的相机会话，由原厂重新设置视角。 */
     public static void release() {
+        PreviewStart pending = sPendingPreview;
+        sPendingPreview = null;
+        if (pending != null) {
+            pending.cancel();
+        }
         Camera camera = sCamera;
         sCamera = null;
         sTextureView = null;
@@ -201,22 +218,12 @@ public final class Camera1Preview {
             if (root == null) {
                 return;
             }
-            setWindowTouchable(root, visible);
-            if (visible) {
-                if (root.getAlpha() < 1.0f) {
-                    root.animate().alpha(1.0f).setDuration(120L).start();
-                } else {
-                    root.setAlpha(1.0f);
-                }
-            } else {
-                root.animate().cancel();
-                root.setAlpha(0.0f);
-            }
+            setWindowVisible(root, visible);
         } catch (Throwable ignored) {
         }
     }
 
-    private static void setWindowTouchable(View root, boolean touchable) {
+    private static void setWindowVisible(View root, boolean visible) {
         try {
             android.view.ViewGroup.LayoutParams params = root.getLayoutParams();
             if (!(params instanceof android.view.WindowManager.LayoutParams)) {
@@ -225,11 +232,13 @@ public final class Camera1Preview {
             android.view.WindowManager.LayoutParams lp =
                     (android.view.WindowManager.LayoutParams) params;
             int flag = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            if (touchable) {
+            if (visible) {
                 lp.flags &= ~flag;
             } else {
                 lp.flags |= flag;
             }
+            // 保留极低的窗口透明度，让 TextureView 仍可绘制并报告首帧。
+            lp.alpha = visible ? 1f : 0.01f;
             android.view.WindowManager wm = (android.view.WindowManager)
                     root.getContext().getSystemService(Context.WINDOW_SERVICE);
             if (wm != null) {
@@ -354,42 +363,115 @@ public final class Camera1Preview {
         }
     }
 
-    private static void startPreviewWhenReady(Camera camera, TextureView textureView) {
-        MAIN.post(new Runnable() {
-            private int attempts;
+    private static final class PreviewStart implements TextureView.SurfaceTextureListener {
+        private final Camera camera;
+        private final TextureView texture;
+        private final TextureView.SurfaceTextureListener original;
+        private final long configuredAt;
+        private final Runnable timeout = () -> {
+            if (sPendingPreview == this) {
+                SignalGate.requestHide("AVM 预览首帧超时");
+            }
+        };
+        private long previewStartedAt;
+        private long previousTimestamp;
+        private boolean framePending;
 
-            @Override
-            public void run() {
-                if (camera != sCamera || sTextureView != textureView) {
+        PreviewStart(Camera camera, TextureView texture, long configuredAt) {
+            this.camera = camera;
+            this.texture = texture;
+            this.configuredAt = configuredAt;
+            original = texture.getSurfaceTextureListener();
+        }
+
+        void start() {
+            texture.setSurfaceTextureListener(this);
+            MAIN.postDelayed(timeout, PREVIEW_TIMEOUT_MS);
+            SurfaceTexture surface = texture.getSurfaceTexture();
+            if (surface != null) {
+                startPreview(surface);
+            }
+        }
+
+        void cancel() {
+            MAIN.removeCallbacks(timeout);
+            if (texture.getSurfaceTextureListener() == this) {
+                texture.setSurfaceTextureListener(original);
+            }
+        }
+
+        private void startPreview(SurfaceTexture surface) {
+            if (sPendingPreview != this || previewStartedAt != 0) {
+                return;
+            }
+            if (SignalGate.shouldSuppress(sContext, sDirection)) {
+                SignalGate.requestHide("车机状态已变化，取消 AVM 预览");
+                return;
+            }
+            try {
+                long attachingAt = SystemClock.elapsedRealtime();
+                previousTimestamp = surface.getTimestamp();
+                surface.setDefaultBufferSize(sWidth, sHeight);
+                camera.setPreviewTexture(surface);
+                camera.startPreview();
+                previewStartedAt = SystemClock.elapsedRealtime();
+                Log.i(TAG, "侧视预览 direction=" + sDirection
+                        + " 等待纹理=" + (attachingAt - configuredAt) + "ms"
+                        + " 启动预览=" + (previewStartedAt - attachingAt) + "ms");
+            } catch (Exception e) {
+                SignalGate.requestHide("启动 AVM 预览失败：" + e);
+            }
+        }
+
+        @Override
+        public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+            if (original != null) {
+                original.onSurfaceTextureAvailable(surface, width, height);
+            }
+            MAIN.post(() -> startPreview(surface));
+        }
+
+        @Override
+        public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+            if (original != null) {
+                original.onSurfaceTextureSizeChanged(surface, width, height);
+            }
+            if (sPendingPreview == this && previewStartedAt != 0) {
+                surface.setDefaultBufferSize(sWidth, sHeight);
+            }
+        }
+
+        @Override
+        public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+            return original == null || original.onSurfaceTextureDestroyed(surface);
+        }
+
+        @Override
+        public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+            if (original != null) {
+                original.onSurfaceTextureUpdated(surface);
+            }
+            if (sPendingPreview != this || previewStartedAt == 0 || framePending
+                    || surface.getTimestamp() == previousTimestamp) {
+                return;
+            }
+            framePending = true;
+            long firstFrameAt = SystemClock.elapsedRealtime();
+            MAIN.post(() -> {
+                if (sPendingPreview != this) {
                     return;
                 }
                 if (SignalGate.shouldSuppress(sContext, sDirection)) {
                     SignalGate.requestHide("车机状态已变化，取消 AVM 预览");
                     return;
                 }
-                try {
-                    SurfaceTexture surface = textureView.getSurfaceTexture();
-                    if (surface != null) {
-                        surface.setDefaultBufferSize(sWidth, sHeight);
-                        camera.setPreviewTexture(surface);
-                        camera.startPreview();
-                        MAIN.postDelayed(() -> {
-                            if (camera == sCamera && !SignalGate.shouldSuppress(sContext, sDirection)) {
-                                setRootVisible(true);
-                            }
-                        }, 80);
-                        return;
-                    }
-                } catch (Exception e) {
-                    log("启动 AVM 预览失败：" + e);
-                }
-                if (++attempts < 60) {
-                    MAIN.postDelayed(this, 50);
-                } else {
-                    SignalGate.requestHide("AVM 预览启动超时");
-                }
-            }
-        });
+                setRootVisible(true);
+                sPendingPreview = null;
+                cancel();
+                Log.i(TAG, "侧视首帧 direction=" + sDirection
+                        + " 预览到首帧=" + (firstFrameAt - previewStartedAt) + "ms");
+            });
+        }
     }
 
     private static String describeSizes(List<Camera.Size> sizes) {

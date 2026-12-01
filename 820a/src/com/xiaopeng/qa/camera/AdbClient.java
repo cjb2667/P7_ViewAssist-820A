@@ -26,6 +26,12 @@ import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** 820A 本机 ADB 会话。首次配对使用应用私有目录中的随机密钥。 */
 public final class AdbClient {
@@ -53,12 +59,11 @@ public final class AdbClient {
     private final Context context;
     private final String host;
     private final int port;
-    private volatile Socket socket;
+    private final Object connectionLock = new Object();
+    private volatile Socket openingSocket;
+    private volatile Transport transport;
     private volatile boolean closed;
-    private InputStream in;
-    private OutputStream out;
     private RSAPrivateCrtKey key;
-    private int nextLocalId = 1;
 
     public AdbClient(Context context) {
         this.context = context.getApplicationContext();
@@ -74,17 +79,28 @@ public final class AdbClient {
     }
 
     String exec(String command) throws IOException {
-        if (closed) {
-            throw new IOException("ADB 会话已关闭");
+        return exec(command, 5000);
+    }
+
+    String exec(String command, long timeoutMs) throws IOException {
+        return connectedTransport().exec(command, timeoutMs);
+    }
+
+    private Transport connectedTransport() throws IOException {
+        Transport active = transport;
+        if (!closed && active != null && !active.socket.isClosed()) {
+            return active;
         }
-        try {
-            if (socket == null) {
-                connect();
+        synchronized (connectionLock) {
+            if (closed) {
+                throw new IOException("ADB 会话已关闭");
             }
-            return execOnConnection(command);
-        } catch (IOException e) {
-            closeSocket();
-            throw e;
+            active = transport;
+            if (active == null || active.socket.isClosed()) {
+                active = connect();
+                transport = active;
+            }
+            return active;
         }
     }
 
@@ -99,30 +115,56 @@ public final class AdbClient {
 
     public void close() {
         closed = true;
-        closeSocket();
+        closeSocket(openingSocket);
+        Transport active = transport;
+        if (active != null) {
+            active.shutdown(new IOException("ADB 会话已关闭"));
+        }
     }
 
-    private void closeSocket() {
-        Socket previous = socket;
-        socket = null;
-        if (previous != null) {
+    private static void closeSocket(Socket socket) {
+        if (socket != null) {
             try {
-                previous.close();
+                socket.close();
             } catch (IOException ignored) {
             }
         }
     }
 
-    private void connect() throws IOException {
+    private Transport connect() throws IOException {
         Socket candidate = new Socket();
-        socket = candidate;
-        if (closed) {
-            throw new IOException("ADB 会话已关闭");
+        openingSocket = candidate;
+        boolean connected = false;
+        try {
+            if (closed) {
+                throw new IOException("ADB 会话已关闭");
+            }
+            candidate.connect(new InetSocketAddress(host, port), 5000);
+            candidate.setTcpNoDelay(true);
+            candidate.setSoTimeout(5000);
+            InputStream in = candidate.getInputStream();
+            OutputStream out = candidate.getOutputStream();
+            authenticate(candidate, in, out);
+            candidate.setSoTimeout(0);
+            Transport active = new Transport(candidate, in, out);
+            active.start();
+            if (!active.exec("id", 5000).matches("(?s).*\\buid=2000(?:\\(|\\s|$).*")) {
+                throw new IOException("未确认 ADB shell 身份");
+            }
+            if (closed) {
+                throw new IOException("ADB 会话已关闭");
+            }
+            connected = true;
+            return active;
+        } finally {
+            if (!connected) {
+                closeSocket(candidate);
+                openingSocket = null;
+            }
         }
-        candidate.connect(new InetSocketAddress(host, port), 5000);
-        candidate.setSoTimeout(5000);
-        in = candidate.getInputStream();
-        out = candidate.getOutputStream();
+    }
+
+    private void authenticate(Socket candidate, InputStream in, OutputStream out) throws IOException {
         sendPacket(out, CMD_CNXN, A_VERSION, MAX_PAYLOAD,
                 "host::features=shell_v2,cmd,stat_v2\0".getBytes(StandardCharsets.UTF_8));
 
@@ -139,10 +181,6 @@ public final class AdbClient {
                 }
                 Packet packet = recvPacket(in);
                 if (packet.command == CMD_CNXN) {
-                    candidate.setSoTimeout(5000);
-                    if (!execOnConnection("id").contains("uid=2000")) {
-                        throw new IOException("未确认 ADB shell 身份");
-                    }
                     return;
                 }
                 if (packet.command != CMD_AUTH || packet.arg0 != AUTH_TOKEN) {
@@ -169,31 +207,116 @@ public final class AdbClient {
         throw new IOException("ADB 会话已关闭");
     }
 
-    private String execOnConnection(String command) throws IOException {
-        int localId = nextLocalId++;
-        int remoteId = 0;
-        sendPacket(out, CMD_OPEN, localId, 0, ("shell:" + command + "\0").getBytes(StandardCharsets.UTF_8));
-        ByteArrayOutputStream response = new ByteArrayOutputStream();
-        long deadline = SystemClock.elapsedRealtime() + 5000;
-        while (SystemClock.elapsedRealtime() < deadline) {
-            Packet packet = recvPacket(in);
-            if (packet.arg1 != localId) {
-                continue;
-            }
-            if (packet.command == CMD_OKAY) {
-                remoteId = packet.arg0;
-            } else if (packet.command == CMD_WRTE) {
-                if (response.size() + packet.payload.length > MAX_PAYLOAD) {
-                    throw new IOException("ADB 车辆状态输出超出限制");
+    /** 同一个已认证连接中，用流 ID 区分各路 shell 查询。 */
+    private static final class Transport {
+        final Socket socket;
+        private final InputStream in;
+        private final OutputStream out;
+        private final ConcurrentHashMap<Integer, Command> pending = new ConcurrentHashMap<>();
+        private final AtomicInteger nextId = new AtomicInteger(1);
+
+        Transport(Socket socket, InputStream in, OutputStream out) {
+            this.socket = socket;
+            this.in = in;
+            this.out = out;
+        }
+
+        void start() {
+            Thread reader = new Thread(this::readResponses, "CameraAssist-AdbReader");
+            reader.setDaemon(true);
+            reader.start();
+        }
+
+        String exec(String command, long timeoutMs) throws IOException {
+            int localId = nextId.getAndIncrement();
+            Command request = new Command();
+            pending.put(localId, request);
+            try {
+                send(CMD_OPEN, localId, 0,
+                        ("shell:" + command + "\0").getBytes(StandardCharsets.UTF_8));
+                return request.result.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                throw new IOException("ADB 命令超时", e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("ADB 命令已取消", e);
+            } catch (ExecutionException e) {
+                throw (IOException) e.getCause();
+            } finally {
+                if (pending.remove(localId, request) && request.remoteId != 0 && !socket.isClosed()) {
+                    try {
+                        send(CMD_CLSE, localId, request.remoteId, null);
+                    } catch (IOException ignored) {
+                        // 写入失败时 send 已关闭连接并唤醒其他查询。
+                    }
                 }
-                response.write(packet.payload, 0, packet.payload.length);
-                sendPacket(out, CMD_OKAY, localId, packet.arg0, null);
-            } else if (packet.command == CMD_CLSE) {
-                sendPacket(out, CMD_CLSE, localId, remoteId, null);
-                return response.toString(StandardCharsets.UTF_8.name());
             }
         }
-        throw new IOException("ADB 命令超时");
+
+        private void readResponses() {
+            try {
+                while (!socket.isClosed()) {
+                    Packet packet = recvPacket(in);
+                    int localId = packet.arg1;
+                    int remoteId = packet.arg0;
+                    Command request = pending.get(localId);
+                    if (request == null) {
+                        // 命令已超时，收到迟到的 OPEN 确认或输出就关闭对应流。
+                        if (localId != 0 && remoteId != 0 && (packet.command == CMD_OKAY
+                                || packet.command == CMD_WRTE)) {
+                            send(CMD_CLSE, localId, remoteId, null);
+                        }
+                        continue;
+                    }
+                    if (packet.command == CMD_OKAY) {
+                        request.remoteId = remoteId;
+                    } else if (packet.command == CMD_WRTE) {
+                        request.remoteId = remoteId;
+                        if (request.output.size() + packet.payload.length > MAX_PAYLOAD) {
+                            request.result.completeExceptionally(new IOException("ADB 输出超出限制"));
+                        } else {
+                            request.output.write(packet.payload, 0, packet.payload.length);
+                            send(CMD_OKAY, localId, remoteId, null);
+                        }
+                    } else if (packet.command == CMD_CLSE) {
+                        if (remoteId != 0) {
+                            send(CMD_CLSE, localId, remoteId, null);
+                        }
+                        if (pending.remove(localId, request)) {
+                            if (remoteId == 0 && request.remoteId == 0) {
+                                request.result.completeExceptionally(new IOException("ADB 命令未打开"));
+                            } else {
+                                request.result.complete(new String(request.output.toByteArray(),
+                                        StandardCharsets.UTF_8));
+                            }
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                shutdown(e);
+            }
+        }
+
+        private synchronized void send(int command, int localId, int remoteId, byte[] payload)
+                throws IOException {
+            try {
+                sendPacket(out, command, localId, remoteId, payload);
+            } catch (IOException e) {
+                shutdown(e);
+                throw e;
+            }
+        }
+
+        void shutdown(IOException cause) {
+            closeSocket(socket);
+            pending.values().forEach(request -> request.result.completeExceptionally(cause));
+        }
+    }
+
+    private static final class Command {
+        final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        final CompletableFuture<String> result = new CompletableFuture<>();
+        volatile int remoteId;
     }
 
     private RSAPrivateCrtKey privateKey() throws IOException, GeneralSecurityException {

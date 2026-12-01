@@ -66,8 +66,8 @@ def build(args):
                                  public.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
         metadata = decoded / "apktool.yml"
         metadata.write_text(metadata.read_text(encoding="utf-8")
-                            .replace("versionCode: 228", "versionCode: 229")
-                            .replace("versionName: 1.228", "versionName: 1.229"), encoding="utf-8")
+                            .replace("versionCode: 228", "versionCode: 230")
+                            .replace("versionName: 1.228", "versionName: 1.230"), encoding="utf-8")
 
         sources = ROOT / "src" / PACKAGE
         compiled = work / "classes"
@@ -118,7 +118,7 @@ def main():
     parser.add_argument("--android-jar", type=Path)
     parser.add_argument("--signing-dir", type=Path,
                         default=Path.home() / ".local/share/p7-viewassist-signing")
-    parser.add_argument("--output", type=Path, default=ROOT / "out" / "P7_ViewAssist_820A_v1.229.apk")
+    parser.add_argument("--output", type=Path, default=ROOT / "out" / "P7_ViewAssist_820A_v1.230.apk")
     build(parser.parse_args())
 
 
