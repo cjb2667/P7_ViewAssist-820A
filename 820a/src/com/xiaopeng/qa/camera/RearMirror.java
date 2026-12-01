@@ -10,6 +10,7 @@ import android.hardware.Camera;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -47,7 +48,7 @@ public final class RearMirror {
     private static final String KEY_PAN_X = "rear_pan_x";
     private static final String KEY_PAN_Y = "rear_pan_y";
     private static final String KEY_ZOOM = "rear_zoom";
-    private static final String KEY_CAM = "rear_cam_id";
+    private static final int REAR_CAMERA_ID = 0;
     private static final String KEY_LOCKED = "rear_locked";
 
     private static final float DEFAULT_W_RATIO = 750f / 2400f;
@@ -97,11 +98,14 @@ public final class RearMirror {
     private static boolean sEditMode;
     private static boolean sShowing;
     private static int sOpenRetries;
+    private static long sStartAfter;
+    private static int sSession;
     private static int sPreviewRetries;
     private static boolean sGuardRunning;
     private static boolean sLocked;
     private static long sLastModeCheck;
     private static long sLastReverseAt;
+    private static boolean sCameraUnavailable;
     private static boolean sSettingsVisible;
 
     private RearMirror() {
@@ -146,8 +150,8 @@ public final class RearMirror {
         Context app = context.getApplicationContext();
         app.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_ENABLED, enabled).apply();
         if (enabled) {
-            sContext = app;
-            startGuard();
+            sCameraUnavailable = false;
+            restoreIfEnabled(app);
         } else {
             stopGuard();
             hide();
@@ -181,18 +185,17 @@ public final class RearMirror {
                 if (reverse) {
                     sLastReverseAt = SystemClock.elapsedRealtime();
                 }
-                // 倒车结束后再等 5 秒，避开车辆倒车影像/360 从后视切前视的过渡，避免被我们的视角顶掉
+                // 倒车结束后延迟恢复，给原厂全景预留切换时间。
                 boolean reverseCooldown = sLastReverseAt > 0
                         && SystemClock.elapsedRealtime() - sLastReverseAt < 2000L;
-                boolean debug = OverlayPresets.isDebugMode(sContext);
-                boolean busy = Camera1Preview.isActive() || SignalGate.factoryActiveNow()
-                        || reverse || reverseCooldown || sSettingsVisible
-                        || (SignalGate.isTurnActive() && !SignalGate.isHazardNow())
-                        || (!debug && !SignalGate.isDriveNow())
-                        || !isOnHome(sContext);
+                boolean canShow = canShow(sContext);
+                boolean busy = !canShow || reverseCooldown || sCameraUnavailable;
                 if (busy) {
                     if (sShowing) {
                         hide();
+                    }
+                    if (!canShow) {
+                        sCameraUnavailable = false;
                     }
                 } else if (!sShowing) {
                     show(sContext);
@@ -206,7 +209,7 @@ public final class RearMirror {
                         int mode = SignalGate.avmMode();
                         if (mode >= 0 && mode != REAR_AVM_MODE
                                 && !SignalGate.factoryActiveNow()) {
-                            applyModeViaCamera2Async();
+                            applyRearMode();
                         }
                     }
                 }
@@ -288,28 +291,35 @@ public final class RearMirror {
         if (context == null || !isEnabled(context)) {
             return;
         }
-        // 刚开机时 AVM/摄像头还没初始化完成，稍等再启动，避免把原厂 360 画面卡黑
-        if (SystemClock.elapsedRealtime() < 120000L) {
-            final Context app = context.getApplicationContext();
-            MAIN.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (isEnabled(app) && !sShowing && !sSettingsVisible) {
-                        show(app);
-                        startGuard();
-                    }
-                }
-            }, 30000L);
-            return;
-        }
         sContext = context.getApplicationContext();
+        long now = SystemClock.elapsedRealtime();
+        if (!sGuardRunning && now < 120000L) {
+            sStartAfter = now + 30000L;
+        }
         startGuard();
+    }
+
+    static void stopForService() {
+        stopGuard();
+        hide();
+        sStartAfter = 0;
+        sLastReverseAt = 0;
+        sCameraUnavailable = false;
+    }
+
+    private static boolean canShow(Context context) {
+        return context != null && isEnabled(context) && !sSettingsVisible
+                && SystemClock.elapsedRealtime() >= sStartAfter
+                && Settings.canDrawOverlays(context)
+                && context.checkSelfPermission("android.permission.CAMERA") == 0
+                && SignalGate.canUseRearCamera(context) && isOnHome(context)
+                && !Camera1Preview.isActive();
     }
 
     // ------------------------------------------------------------------ 显示/隐藏
 
     public static synchronized void show(Context context) {
-        if (sShowing) {
+        if (sShowing || !canShow(context)) {
             return;
         }
         try {
@@ -324,12 +334,15 @@ public final class RearMirror {
             sPreviewRetries = 0;
             buildView(context);
             WindowManager.LayoutParams lp = buildLayoutParams(context);
+            sRoot.setAlpha(0);
             sWm.addView(sRoot, lp);
+            sSession++;
             sShowing = true;
             openCamera(context);
             updateHint();
         } catch (Throwable t) {
-            sShowing = false;
+            hide();
+            sCameraUnavailable = true;
             toast(context, "后视镜启动失败：" + t);
         }
     }
@@ -338,6 +351,7 @@ public final class RearMirror {
         if (!sShowing && sRoot == null) {
             return;
         }
+        sSession++;
         saveGeometry();
         releaseCamera();
         try {
@@ -369,6 +383,9 @@ public final class RearMirror {
         lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (!sPreviewing) {
+            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
         lp.format = PixelFormat.TRANSLUCENT;
         lp.gravity = Gravity.TOP | Gravity.LEFT;
         lp.width = sW;
@@ -744,72 +761,6 @@ public final class RearMirror {
         MAIN.postDelayed(HIDE_CLOSE, 3000L);
     }
 
-    private static void applyModeViaCamera2Async() {
-        Thread thread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                applyModeViaCamera2();
-            }
-        }, "RearMirrorMode");
-        thread.setDaemon(true);
-        thread.start();
-    }
-
-    /** 用临时 2 号摄像头会话下发 AVM 视角（不触碰后视镜自己的预览）。 */
-    private static void applyModeViaCamera2() {
-        if (sContext == null || SignalGate.factoryActiveNow()) {
-            return;
-        }
-        if (SignalGate.avmMode() <= 0) {
-            // AVM 还没上报有效视角，此时下发可能把原厂画面卡黑
-            return;
-        }
-        Camera camera = null;
-        try {
-            camera = Camera.open(2);
-            Camera.Parameters parameters = camera.getParameters();
-            try {
-                parameters.getClass().getMethod("setAvmDisplayMode", Integer.TYPE)
-                        .invoke(parameters, Integer.valueOf(REAR_AVM_MODE));
-            } catch (Throwable t) {
-                try {
-                    parameters.set("display-mode", String.valueOf(REAR_AVM_MODE));
-                } catch (Throwable ignored) {
-                }
-            }
-            try {
-                parameters.getClass().getMethod("setAvmOverlayWorkSt", Integer.TYPE)
-                        .invoke(parameters, Integer.valueOf(255));
-            } catch (Throwable ignored) {
-            }
-            try {
-                parameters.getClass().getMethod("setAvmOutMode", Integer.TYPE)
-                        .invoke(parameters, Integer.valueOf(0));
-            } catch (Throwable ignored) {
-            }
-            camera.setParameters(parameters);
-            Method target = null;
-            for (Method method : camera.getClass().getMethods()) {
-                if ("setCmdControlParameters".equals(method.getName())
-                        && method.getParameterTypes().length == 1) {
-                    target = method;
-                    break;
-                }
-            }
-            if (target != null) {
-                target.invoke(camera, parameters);
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (camera != null) {
-                try {
-                    camera.release();
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
     private static void toggleEditMode() {
         sEditMode = !sEditMode;
         applyEditVisibility();
@@ -936,6 +887,11 @@ public final class RearMirror {
             if (lp == null) {
                 return;
             }
+            if (sPreviewing) {
+                lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            } else {
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            }
             lp.width = sW;
             lp.height = sH;
             lp.x = sX;
@@ -947,17 +903,12 @@ public final class RearMirror {
 
     // ------------------------------------------------------------------ 摄像头
 
-    private static int camId(Context context) {
-        return context.getSharedPreferences(PREFS, 0).getInt(KEY_CAM, 0);
-    }
-
     private static void openCamera(final Context context) {
-        if (sCamera != null) {
+        if (sCamera != null || !sShowing || !canShow(context)) {
             return;
         }
-        final int id = camId(context);
         try {
-            sCamera = Camera.open(id);
+            sCamera = Camera.open(REAR_CAMERA_ID);
         } catch (Throwable t) {
             sCamera = null;
             toast(context, "后视摄像头打开失败：" + t);
@@ -988,7 +939,14 @@ public final class RearMirror {
                     MAIN.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (sCamera != cam) {
+                                return;
+                            }
                             releaseCamera();
+                            if (sRoot != null) {
+                                sRoot.setAlpha(0);
+                                updateLayout();
+                            }
                             retryOpen(context);
                         }
                     });
@@ -1000,7 +958,7 @@ public final class RearMirror {
     }
 
     private static void startPreviewIfReady() {
-        if (sCamera == null || sTexture == null) {
+        if (sCamera == null || sTexture == null || sPreviewing || !canShow(sContext)) {
             return;
         }
         android.graphics.SurfaceTexture surface = sTexture.getSurfaceTexture();
@@ -1014,57 +972,42 @@ public final class RearMirror {
             sPreviewing = true;
             sPreviewRetries = 0;
             applyTransform();
+            sRoot.setAlpha(1);
+            updateLayout();
         } catch (Throwable t) {
             sPreviewing = false;
             if (sPreviewRetries++ < 15) {
-                MAIN.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
+                final int session = sSession;
+                MAIN.postDelayed(() -> {
+                    if (session == sSession) {
                         startPreviewIfReady();
                     }
                 }, 200L);
+            } else {
+                sCameraUnavailable = true;
+                hide();
             }
         }
     }
 
     private static void retryOpen(final Context context) {
         if (sOpenRetries >= 5) {
-            sOpenRetries = 0;
+            sCameraUnavailable = true;
+            hide();
             return;
         }
         sOpenRetries++;
-        MAIN.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (sShowing) {
-                    openCamera(context);
-                }
+        int session = sSession;
+        MAIN.postDelayed(() -> {
+            if (session == sSession && sShowing) {
+                openCamera(context);
             }
         }, 1000L);
     }
 
-    /** 读取当前摄像头会话的 AVM 视角。 */
-    private static int readOwnMode() {
-        if (sCamera == null) {
-            return -1;
-        }
-        try {
-            Method get = sCamera.getClass().getMethod("getCmdControlParameters");
-            Object parameters = get.invoke(sCamera);
-            if (parameters == null) {
-                return -1;
-            }
-            Method mode = parameters.getClass().getMethod("getAvmDisplayMode");
-            Object value = mode.invoke(parameters);
-            return value instanceof Integer ? ((Integer) value).intValue() : -1;
-        } catch (Throwable ignored) {
-            return -1;
-        }
-    }
-
     /** 后视镜独占时把 AVM 设回后视视角（17）；原厂占用时不写。 */
     private static void applyRearMode() {
-        if (sCamera == null || SignalGate.factoryActiveNow()) {
+        if (sCamera == null || !canShow(sContext)) {
             return;
         }
         try {

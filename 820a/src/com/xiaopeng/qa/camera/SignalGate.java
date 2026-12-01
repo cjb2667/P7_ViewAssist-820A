@@ -1,516 +1,392 @@
 package com.xiaopeng.qa.camera;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * 浮窗让位逻辑：
- *  - 原厂 360 全景 / 「窄道激活全景影像」正在使用 2 号摄像头时，自动关闭本程序浮窗；
- *  - 原厂全景关闭后，如果转向灯还亮着，自动恢复本程序浮窗；
- *  - 双闪（左右转向灯同时亮）时不弹浮窗。
- *
- * 性能优化点：
- *  - 反射得到的 Field/Method 全部缓存，轮询时不再重复查找；
- *  - 弹窗判断只读缓存，不在主线程执行 shell；
- *  - 摄像头占用 500ms 轮询、双闪/转向 1500ms 轮询（转向灯本身由 SignalMonitor 300ms 轮询）；
- *  - Service 销毁时调用 detach() 退出巡检线程。
- */
+/** 同一条 ADB 会话发布车辆状态，主线程根据状态有效期控制浮窗。 */
 public final class SignalGate {
-
     private static final String TAG = "CameraAssist";
-
-    private static final String CMD_CAMERA =
-            "dumpsys media.camera | grep -E 'Camera ID: 2.*Client Package Name'";
-
+    private static final long CAR_MAX_AGE_MS = 1800;
+    private static final long CAMERA_MAX_AGE_MS = 3200;
+    private static final long CAMERA_POLL_MS = 1500;
+    private static final long FOCUS_POLL_MS = 800;
+    private static final long OFF_DEBOUNCE_MS = 2500;
     private static final String CMD_CAR =
-            "dumpsys car_service | grep -E 'lastEvent: ?Property=(BCM_LRTURNLAMP_ACTIVE_ST|BCM_(L|R)TURNLAMP_ST|VCU_CURRENT_GEARLEV|AVM_DISPLAY_MODE|SCU_BSD_LEFT_WARNING|SCU_BSD_RIGHT_WARNING)'; "
-            + "dumpsys window | grep -E 'mCurrentFocus|mResumedActivity'";
-
+            "dumpsys car_service | grep -E 'lastEvent: ?Property=(BCM_LRTURNLAMP_ACTIVE_ST|BCM_(L|R)TURNLAMP_ST|VCU_CURRENT_GEARLEV|AVM_DISPLAY_MODE|SCU_BSD_(LEFT|RIGHT)_WARNING)'";
     private static final String CMD_FOCUS =
             "dumpsys window | grep -E 'mCurrentFocus|mResumedActivity'";
-
-    private static final String CMD_AVM_MODE =
-            "dumpsys car_service | grep -E 'lastEvent: ?Property=AVM_DISPLAY_MODE'";
-
-    private static final String FACTORY_PACKAGE = "com.xiaopeng.xmart.camera";
-
-    private static final long CAMERA_POLL_MS = 1500L;
-    private static final long CAR_POLL_MS = 800L;
-    private static final long TICK_MS = 100L;
-    private static final long FACTORY_CACHE_MS = 700L;
-    private static final boolean DEBUG_LOG = false;
-
-    private static final Pattern BOTH_PATTERN =
-            Pattern.compile("BCM_LRTURNLAMP_ACTIVE_ST.*?int32Values: \\[(-?\\d+),\\s*(-?\\d+)\\]");
-    private static final Pattern LEFT_PATTERN =
-            Pattern.compile("BCM_LTURNLAMP_ST.*?int32Values: \\[(-?\\d+)\\]");
-    private static final Pattern RIGHT_PATTERN =
-            Pattern.compile("BCM_RTURNLAMP_ST.*?int32Values: \\[(-?\\d+)\\]");
-    private static final Pattern CLIENT_PATTERN =
-            Pattern.compile("Client Package Name: ([A-Za-z0-9_.]+)");
-    private static final Pattern GEAR_PATTERN =
-            Pattern.compile("VCU_CURRENT_GEARLEV.*?int32Values: \\[(-?\\d+)\\]");
-    private static final Pattern BSD_LEFT_PATTERN =
-            Pattern.compile("SCU_BSD_LEFT_WARNING.*?int32Values: \\[(-?\\d+)\\]");
-    private static final Pattern BSD_RIGHT_PATTERN =
-            Pattern.compile("SCU_BSD_RIGHT_WARNING.*?int32Values: \\[(-?\\d+)\\]");
-    private static final Pattern FOCUS_PATTERN =
-            Pattern.compile("(?:u0\\s+)([A-Za-z0-9_.]+)/");
-    private static final Pattern AVM_MODE_PATTERN =
-            Pattern.compile("AVM_DISPLAY_MODE.*?int32Values: \\[(-?\\d+)\\]");
+    private static final String CMD_CAMERA =
+            "dump=$(dumpsys media.camera) && printf '%s\\n' \"$dump\" | grep -E 'Service global info|Active Camera Clients|Camera service|Camera ID: 2[ ,].*Client Package Name'";
+    private static final Pattern BOTH = Pattern.compile(
+            "BCM_LRTURNLAMP_ACTIVE_ST.*?int32Values:\\s*\\[\\s*([01])\\s*,\\s*([01])\\s*\\]");
+    private static final Pattern LEFT = property("BCM_LTURNLAMP_ST");
+    private static final Pattern RIGHT = property("BCM_RTURNLAMP_ST");
+    private static final Pattern GEAR = property("VCU_CURRENT_GEARLEV");
+    private static final Pattern MODE = property("AVM_DISPLAY_MODE");
+    private static final Pattern BSD_LEFT = property("SCU_BSD_LEFT_WARNING");
+    private static final Pattern BSD_RIGHT = property("SCU_BSD_RIGHT_WARNING");
+    private static final Pattern CLIENT = Pattern.compile("Client Package Name:\\s*([A-Za-z0-9_.]+)");
+    private static final Pattern FOCUS = Pattern.compile("mCurrentFocus.*?\\bu\\d+\\s+([A-Za-z0-9_.]+)/");
+    private static final Pattern RESUMED = Pattern.compile("mResumedActivity.*?\\bu\\d+\\s+([A-Za-z0-9_.]+)/");
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile SignalGate current;
 
-    private static volatile Object sService;
-    private static volatile boolean sStarted;
-    private static volatile boolean sRunning;
+    private final Context service;
+    private final AdbClient adb;
+    private final Method signalChanged;
+    private final Method hideOverlay;
+    private final Thread thread;
+    private volatile boolean linkEnabled;
+    private volatile CarState car;
+    private volatile long adbAt;
+    private volatile long cameraAt;
+    private volatile boolean cameraBusy;
+    private volatile long focusAt;
+    private volatile String focus = "";
+    private String displayedTurn;
+    private boolean turnWasActive;
 
-    private static volatile boolean sFactoryAvm;
-    private static volatile boolean sHazard;
-    private static volatile boolean sLeftOn;
-    private static volatile boolean sRightOn;
-    private static volatile boolean sSuppressed;
-    private static volatile int sGear = -1;
-    private static volatile String sForegroundPackage = "";
-    private static volatile long sLastFocusPollAt;
-    private static volatile int sNonDrivePolls;
-    private static volatile boolean sBsdLeft;
-    private static volatile boolean sBsdRight;
-    private static volatile long sLastBsdAt;
-    private static volatile int sAvmMode = -1;
-    private static volatile String sLastDirection;
-    private static volatile long sLastCameraPollAt;
-    private static volatile long sLastCarPollAt;
-    private static volatile boolean sLoggedHide;
-    private static volatile boolean sRefreshing;
-    private static volatile boolean sPollFailed;
-    private static volatile boolean sHidePending;
-    private static volatile int sGeneration;
-
-    // 反射缓存
-    private static Method sServiceLogMethod;
-    private static Field sAdbField;
-    private static Method sAdbExecMethod;
-    private static Field sOverlayViewField;
-    private static Method sHideMethod;
-    private static Method sShowMethod;
-
-    private SignalGate() {
-    }
-
-    /** 由 CameraOverlayService.onCreate 调用，启动后台巡检线程。 */
-    public static void attach(Object service) {
-        sService = service;
-        if (sStarted) {
-            return;
-        }
-        sStarted = true;
-        sRunning = true;
-        final int generation = ++sGeneration;
-        Thread thread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                long lastCamera = 0L;
-                long lastCar = 0L;
-                while (sRunning && generation == sGeneration) {
-                    try {
-                        long now = SystemClock.elapsedRealtime();
-                        if (now - lastCamera >= CAMERA_POLL_MS) {
-                            refreshCamera(sService);
-                            lastCamera = now;
-                        }
-                        if (now - lastCar >= CAR_POLL_MS) {
-                            refreshCar(sService);
-                            lastCar = now;
-                        }
-                        applyStateChange();
-                        hideIfNeeded();
-                    } catch (Throwable ignored) {
-                    }
-                    try {
-                        Thread.sleep(TICK_MS);
-                    } catch (InterruptedException ignored) {
-                        return;
-                    }
-                }
+    private final Runnable updateOverlay = new Runnable() {
+        @Override
+        public void run() {
+            if (current != SignalGate.this) {
+                return;
             }
-        }, "CameraAssist-SignalGate");
+            CarState state = freshCar();
+            boolean allowed = state != null && canUseCamera(service);
+            String turn = allowed && linkEnabled ? state.turn : null;
+            if (!allowed || (turn == null && displayedTurn != null)) {
+                hide();
+            }
+            if (linkEnabled && state != null && state.turn == null && !state.hazard && turnWasActive) {
+                sendSignal(null, false);
+                turnWasActive = false;
+            }
+            if (turn != null && !turn.equals(displayedTurn)) {
+                turnWasActive = true;
+                sendSignal(turn, true);
+            }
+            displayedTurn = turn;
+            SideWarning.update(service);
+            MAIN.postDelayed(this, 200);
+        }
+    };
+
+    private SignalGate(Context service, AdbClient adb) throws ReflectiveOperationException {
+        this.service = service;
+        this.adb = adb;
+        signalChanged = service.getClass().getMethod("onSignalChanged", String.class, boolean.class);
+        hideOverlay = service.getClass().getDeclaredMethod("hideOverlayAndCamera");
+        hideOverlay.setAccessible(true);
+        thread = new Thread(this::poll, "CameraAssist-VehicleState");
         thread.setDaemon(true);
-        thread.start();
     }
 
-    /** Service 销毁时调用，停止巡检线程。 */
+    public static void attach(Context service, AdbClient adb) {
+        detach();
+        try {
+            SignalGate gate = new SignalGate(service, adb);
+            current = gate;
+            gate.thread.start();
+            MAIN.post(gate.updateOverlay);
+        } catch (ReflectiveOperationException e) {
+            Log.e(TAG, "无法初始化车辆状态巡检", e);
+        }
+    }
+
     public static void detach() {
-        sRunning = false;
-        sGeneration++;
-        sStarted = false;
-        sService = null;
-        sLoggedHide = false;
+        SignalGate gate = current;
+        current = null;
+        if (gate != null) {
+            MAIN.removeCallbacks(gate.updateOverlay);
+            gate.adb.close();
+            gate.thread.interrupt();
+        }
+        RearMirror.stopForService();
     }
 
-    /** 打灯准备弹窗时调用：返回 true 表示本次不弹（双闪或原厂全景占用）。只读缓存，不做 IO。 */
+    public static void startLink(Context service) {
+        AdbClient configured = new AdbClient(service);
+        SignalGate gate = current;
+        if (gate == null || !gate.adb.matchesAddress(configured)) {
+            attach(service, configured);
+            RearMirror.restoreIfEnabled(service);
+        }
+        setLinkEnabled(true);
+    }
+
+    public static void setLinkEnabled(boolean enabled) {
+        SignalGate gate = current;
+        if (gate != null) {
+            gate.linkEnabled = enabled;
+            gate.displayedTurn = null;
+            gate.turnWasActive = false;
+        }
+    }
+
+    public static void refreshOverlay() {
+        SignalGate gate = current;
+        if (gate != null) {
+            gate.displayedTurn = null;
+        }
+    }
+
     public static boolean shouldSuppress(Object service, String direction) {
-        sService = service;
-        sLastDirection = direction;
-        // 只读缓存：不做任何 ADB/IO，避免阻塞主线程（弱车机上会明显卡顿）
-        return isSuppressed();
+        SignalGate gate = current;
+        if (gate == null || gate.service != service || !canUseCamera((Context) service)) {
+            return true;
+        }
+        if ("MANUAL".equals(direction)) {
+            return false;
+        }
+        CarState state = gate.freshCar();
+        return !gate.linkEnabled || state == null || !direction.equals(state.turn);
     }
 
-    public static boolean isSuppressed() {
-        return sHazard || sFactoryAvm;
+    public static boolean canUseCamera(Context context) {
+        SignalGate gate = current;
+        if (gate == null || !gate.hasCameraStatus() || gate.cameraBusy) {
+            return false;
+        }
+        CarState state = gate.freshCar();
+        return state != null && !state.hazard && gearAllows(context, state)
+                && context.checkSelfPermission("android.permission.CAMERA") == 0
+                && Settings.canDrawOverlays(context);
     }
 
-    /** 是否处于倒车档（VCU 档位 3=R）。 */
-    /** D gear (VCU gear 1). */
+    public static boolean canUseRearCamera(Context context) {
+        SignalGate gate = current;
+        if (gate == null || !gate.hasCameraStatus() || gate.cameraBusy) {
+            return false;
+        }
+        CarState state = gate.freshCar();
+        return state != null && gearAllows(context, state)
+                && (!gate.linkEnabled || state.turn == null);
+    }
+
+    public static boolean factoryActiveNow() {
+        SignalGate gate = current;
+        return gate == null || !gate.hasCameraStatus() || gate.cameraBusy;
+    }
+
     public static boolean isDriveNow() {
-        return sGear == 1;
-    }
-
-    /** Current foreground package. */
-    public static String foregroundPackage() {
-        return sForegroundPackage;
-    }
-
-    /** Left or right turn lamp currently on. */
-    public static boolean isBsdLeft() {
-        return sBsdLeft;
-    }
-
-    public static boolean isBsdRight() {
-        return sBsdRight;
-    }
-
-    public static boolean isBsdActive() {
-        return sBsdLeft || sBsdRight;
-    }
-
-    public static boolean isHazardNow() {
-        return sHazard;
-    }
-
-    public static boolean isTurnActive() {
-        return sLeftOn || sRightOn;
-    }
-
-    /** Last car poll succeeded. */
-    public static boolean isPollOk() {
-        return sLastCarPollAt > 0 && !sPollFailed;
+        CarState state = latestCar();
+        return state != null && state.gear == 1;
     }
 
     public static boolean isReverseNow() {
-        return sGear == 3;
+        CarState state = latestCar();
+        return state != null && state.gear == 3;
     }
 
-    /** 当前 AVM 视角（来自车机属性缓存）。 */
+    public static boolean isBsdLeft() {
+        CarState state = latestCar();
+        return state != null && state.bsdLeft;
+    }
+
+    public static boolean isBsdRight() {
+        CarState state = latestCar();
+        return state != null && state.bsdRight;
+    }
+
+    public static boolean isPollOk() {
+        SignalGate gate = current;
+        return gate != null && fresh(gate.adbAt, CAR_MAX_AGE_MS);
+    }
+
+    public static String foregroundPackage() {
+        SignalGate gate = current;
+        return gate != null && fresh(gate.focusAt, CAR_MAX_AGE_MS) ? gate.focus : "";
+    }
+
     public static int avmMode() {
-        return sAvmMode;
+        CarState state = latestCar();
+        return state == null ? -1 : state.mode;
     }
 
-    /** 读取当前 AVM 视角（display-mode），用于打开前记录、关闭时恢复原厂视角。 */
-    public static int readAvmMode() {
-        if (sRefreshing) {
-            return -1;
-        }
-        String output = exec(sService, CMD_AVM_MODE);
-        if (output == null) {
-            return -1;
-        }
-        try {
-            Matcher matcher = AVM_MODE_PATTERN.matcher(output);
-            if (matcher.find()) {
-                return parseInt(matcher.group(1));
-            }
-        } catch (Throwable ignored) {
-        }
-        return -1;
-    }
-
-    /** 原厂全景是否正占用 2 号摄像头（缓存 700ms 内直接返回，避免主线程 IO）。 */
-    public static boolean factoryActiveNow() {
-        // 只读缓存（后台线程每 1.5 秒刷新一次），不在主线程执行 shell
-        return sFactoryAvm;
-    }
-
-    /** 让外部（Camera1Preview）请求收起浮窗。 */
     public static void requestHide(String reason) {
-        hideOverlay(reason);
-    }
-
-    /** 条件变化时：占用/双闪 → 收起；原厂关闭 → 若灯还亮着则恢复。 */
-    private static void applyStateChange() {
-        boolean now = isSuppressed();
-        boolean before = sSuppressed;
-        if (now == before) {
-            return;
-        }
-        sSuppressed = now;
-        if (now) {
-            hideOverlay("原厂全景占用 2 号摄像头" + (sHazard ? "/双闪" : "") + "，关闭本程序浮窗");
-        } else {
-            sLoggedHide = false;
-            final String direction = currentDirection();
-            if (direction == null) {
-                return;
-            }
-            final Object service = sService;
-            MAIN.post(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Method show = sShowMethod;
-                        if (show == null) {
-                            show = service.getClass().getDeclaredMethod(
-                                    "showOverlayForDirection", String.class);
-                            show.setAccessible(true);
-                            sShowMethod = show;
-                        }
-                        show.invoke(service, direction);
-                        log("原厂全景已关闭且转向灯仍亮，恢复本程序浮窗（" + direction + "）");
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
+        SignalGate gate = current;
+        if (gate != null) {
+            gate.hide();
+            Log.w(TAG, reason);
         }
     }
 
-    private static String currentDirection() {
-        if (sLeftOn && !sRightOn) {
-            return "LEFT";
-        }
-        if (sRightOn && !sLeftOn) {
-            return "RIGHT";
-        }
-        return null;
+    private static boolean gearAllows(Context context, CarState state) {
+        return state.gear == 1 || (state.gear == 4 && OverlayPresets.isDebugMode(context));
     }
 
-    private static void hideIfNeeded() {
-        if (!isSuppressed()) {
-            return;
-        }
-        hideOverlay(null);
+    private static CarState latestCar() {
+        SignalGate gate = current;
+        return gate == null ? null : gate.freshCar();
     }
 
-    private static void hideOverlay(final String reason) {
-        final Object service = sService;
-        if (service == null || sHidePending || !isOverlayVisible(service)) {
-            return;
-        }
-        sHidePending = true;
-        MAIN.post(new Runnable() {
-            @Override
-            public void run() {
-                sHidePending = false;
-                try {
-                    Method hide = sHideMethod;
-                    if (hide == null) {
-                        hide = service.getClass().getDeclaredMethod("hideOverlayAndCamera");
-                        hide.setAccessible(true);
-                        sHideMethod = hide;
-                    }
-                    hide.invoke(service);
-                    if (reason != null && !sLoggedHide) {
-                        sLoggedHide = true;
-                        log(reason);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        });
+    private CarState freshCar() {
+        CarState state = car;
+        return state != null && fresh(state.at, CAR_MAX_AGE_MS) ? state : null;
     }
 
-    private static boolean isOverlayVisible(Object service) {
-        try {
-            Field field = sOverlayViewField;
-            if (field == null) {
-                field = service.getClass().getDeclaredField("overlayView");
-                field.setAccessible(true);
-                sOverlayViewField = field;
-            }
-            return field.get(service) != null;
-        } catch (Throwable ignored) {
-            return false;
-        }
+    private boolean hasCameraStatus() {
+        return fresh(cameraAt, CAMERA_MAX_AGE_MS)
+                && !"com.xiaopeng.xmart.camera".equals(foregroundPackage());
     }
 
-    private static void refreshCamera(Object service) {
-        if (sRefreshing) {
-            return;
-        }
-        sRefreshing = true;
-        try {
-            String output = exec(service, CMD_CAMERA);
-            sLastCameraPollAt = SystemClock.elapsedRealtime();
-            if (output == null) {
-                // ADB 链路异常：不再让主线程反复尝试，交给后台轮询慢慢恢复
-                sPollFailed = true;
-                return;
-            }
-            sPollFailed = false;
-            boolean active = false;
-            Matcher client = CLIENT_PATTERN.matcher(output);
-            while (client.find()) {
-                if (!"com.xiaopeng.qa.camera".equals(client.group(1))) {
-                    active = true;
-                    break;
-                }
-            }
-            if (active != sFactoryAvm) {
-                sFactoryAvm = active;
-                log(active ? "检测到原厂 360/窄道全景已占用 2 号摄像头"
-                        : "原厂 360/窄道全景已释放 2 号摄像头");
-            }
-        } finally {
-            sRefreshing = false;
-        }
+    private static boolean fresh(long at, long maxAge) {
+        return at > 0 && SystemClock.elapsedRealtime() - at <= maxAge;
     }
 
-    private static void refreshCar(Object service) {
-        if (sRefreshing) {
-            return;
-        }
-        sRefreshing = true;
-        try {
-            String output = exec(service, CMD_CAR);
-            sLastCarPollAt = SystemClock.elapsedRealtime();
-            if (output == null) {
-                sPollFailed = true;
-                return;
-            }
-            sPollFailed = false;
-            boolean parsed = false;
-            boolean left = sLeftOn;
-            boolean right = sRightOn;
+    private void poll() {
+        long lastCamera = 0;
+        long lastFocus = 0;
+        boolean permissionsChecked = false;
+        while (current == this) {
             try {
-                Matcher both = BOTH_PATTERN.matcher(output);
-                if (both.find()) {
-                    left = parseInt(both.group(1)) != 0;
-                    right = parseInt(both.group(2)) != 0;
-                    parsed = true;
-                } else {
-                    Matcher m = LEFT_PATTERN.matcher(output);
-                    if (m.find()) {
-                        left = parseInt(m.group(1)) != 0;
-                        parsed = true;
-                    }
-                    m = RIGHT_PATTERN.matcher(output);
-                    if (m.find()) {
-                        right = parseInt(m.group(1)) != 0;
-                        parsed = true;
-                    }
+                long now = SystemClock.elapsedRealtime();
+                if (lastCamera == 0 || now - lastCamera >= CAMERA_POLL_MS) {
+                    lastCamera = now;
+                    refreshCamera();
                 }
-            } catch (Throwable ignored) {
-            }
-            if (parsed) {
-                sHazard = left && right;
-                sLeftOn = left;
-                sRightOn = right;
+                if (lastFocus == 0 || now - lastFocus >= FOCUS_POLL_MS) {
+                    lastFocus = now;
+                    refreshFocus();
+                }
+                long requestedAt = SystemClock.elapsedRealtime();
+                String output = adb.exec(CMD_CAR);
+                adbAt = SystemClock.elapsedRealtime();
+                car = parseCar(output, requestedAt, freshCar());
+                if (!permissionsChecked && current == this) {
+                    adb.grantPermissions(service);
+                    permissionsChecked = true;
+                    Log.i(TAG, "ADB 已连接，车辆状态巡检已启动");
+                }
+            } catch (Exception e) {
+                adbAt = 0;
+                car = null;
+                cameraAt = 0;
+                focusAt = 0;
+                lastCamera = 0;
+                lastFocus = 0;
+                permissionsChecked = false;
             }
             try {
-                Matcher gear = GEAR_PATTERN.matcher(output);
-                if (gear.find()) {
-                    sGear = parseInt(gear.group(1));
-            if (sGear == 2 || sGear == 3 || sGear == 4) {
-                sNonDrivePolls++;
-            } else {
-                sNonDrivePolls = 0;
+                Thread.sleep(linkEnabled ? 250 : 500);
+            } catch (InterruptedException e) {
+                return;
             }
-            if (sNonDrivePolls >= 2) {
-                Object svc = sService;
-                boolean debug = svc instanceof android.content.Context
-                        && OverlayPresets.isDebugMode((android.content.Context) svc);
-                if (!debug) {
-                    hideOverlay("\u975e D \u6863\uff0c\u6536\u8d77\u4fa7\u89c6\u6d6e\u7a97");
-                }
-            }
-                }
-                Matcher avm = AVM_MODE_PATTERN.matcher(output);
-                if (avm.find()) {
-                    sAvmMode = parseInt(avm.group(1));
-                }
-                Matcher fm = FOCUS_PATTERN.matcher(output);
-                if (fm.find()) {
-                    sForegroundPackage = fm.group(1);
-                }
-                Matcher bl = BSD_LEFT_PATTERN.matcher(output);
-                if (bl.find()) {
-                    sBsdLeft = parseInt(bl.group(1)) != 0;
-                    sLastBsdAt = SystemClock.elapsedRealtime();
-                }
-                Matcher br = BSD_RIGHT_PATTERN.matcher(output);
-                if (br.find()) {
-                    sBsdRight = parseInt(br.group(1)) != 0;
-                    sLastBsdAt = SystemClock.elapsedRealtime();
-                }
-                final Object svcForWarn = sService;
-                MAIN.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        SideWarning.update(svcForWarn);
-                    }
-                });
-            } catch (Throwable ignored) {
-            }
-        } finally {
-            sRefreshing = false;
         }
     }
 
-    private static String exec(Object service, String command) {
-        if (service == null) {
+    private void refreshCamera() throws Exception {
+        long requestedAt = SystemClock.elapsedRealtime();
+        String output = adb.exec(CMD_CAMERA);
+        Matcher clients = CLIENT.matcher(output);
+        boolean busy = false;
+        boolean recognized = output.contains("Service global info")
+                || output.contains("Active Camera Clients") || output.contains("Camera service");
+        while (clients.find()) {
+            recognized = true;
+            if (!service.getPackageName().equals(clients.group(1))) {
+                busy = true;
+            }
+        }
+        cameraBusy = busy;
+        cameraAt = recognized ? requestedAt : 0;
+    }
+
+    private void refreshFocus() throws Exception {
+        long requestedAt = SystemClock.elapsedRealtime();
+        String output = adb.exec(CMD_FOCUS);
+        Matcher matcher = FOCUS.matcher(output);
+        if (!matcher.find()) {
+            matcher = RESUMED.matcher(output);
+            if (!matcher.find()) {
+                focusAt = 0;
+                return;
+            }
+        }
+        focus = matcher.group(1);
+        focusAt = requestedAt;
+    }
+
+    private static CarState parseCar(String output, long now, CarState previous) {
+        int gear = value(GEAR, output);
+        if (gear < 1 || gear > 4) {
             return null;
         }
-        try {
-            Field field = sAdbField;
-            if (field == null) {
-                field = service.getClass().getDeclaredField("adb");
-                field.setAccessible(true);
-                sAdbField = field;
-            }
-            Object adb = field.get(service);
-            if (adb == null) {
-                return null;
-            }
-            Method method = sAdbExecMethod;
-            if (method == null) {
-                method = adb.getClass().getMethod("exec", String.class);
-                sAdbExecMethod = method;
-            }
-            Object result = method.invoke(adb, command);
-            return result instanceof String ? (String) result : null;
-        } catch (Throwable ignored) {
+        Matcher both = BOTH.matcher(output);
+        boolean stable = both.find();
+        int left = stable ? Integer.parseInt(both.group(1)) : value(LEFT, output);
+        int right = stable ? Integer.parseInt(both.group(2)) : value(RIGHT, output);
+        if (left < 0 || left > 1 || right < 0 || right > 1) {
             return null;
         }
+        boolean hazard = left == 1 && right == 1;
+        String turn = left == right ? null : left == 1 ? "LEFT" : "RIGHT";
+        long activeAt = left + right > 0 ? now : 0;
+        if (!stable && activeAt == 0 && previous != null && previous.activeAt > 0
+                && now - previous.activeAt < OFF_DEBOUNCE_MS) {
+            turn = previous.turn;
+            hazard = previous.hazard;
+            activeAt = previous.activeAt;
+        }
+        return new CarState(now, gear, turn, hazard, activeAt, value(MODE, output),
+                value(BSD_LEFT, output) == 1, value(BSD_RIGHT, output) == 1);
     }
 
-    private static int parseInt(String text) {
+    private static Pattern property(String name) {
+        return Pattern.compile(name + ".*?int32Values:\\s*\\[\\s*(-?\\d+)\\s*\\]");
+    }
+
+    private static int value(Pattern pattern, String output) {
+        Matcher matcher = pattern.matcher(output);
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : -1;
+    }
+
+    private void sendSignal(String direction, boolean on) {
         try {
-            return Integer.parseInt(text.trim());
-        } catch (Throwable ignored) {
-            return 0;
+            signalChanged.invoke(service, direction, on);
+        } catch (ReflectiveOperationException e) {
+            Log.e(TAG, "无法更新打灯联动", e);
         }
     }
 
-    private static void log(String message) {
-        if (!DEBUG_LOG) {
-            return;
-        }
+    private void hide() {
         try {
-            Method method = sServiceLogMethod;
-            if (method == null) {
-                Class<?> cls = Class.forName("com.xiaopeng.qa.camera.CameraOverlayService");
-                method = cls.getMethod("serviceLog", String.class);
-                sServiceLogMethod = method;
-            }
-            method.invoke(null, message);
-        } catch (Throwable t) {
-            Log.i(TAG, message);
+            hideOverlay.invoke(service);
+        } catch (ReflectiveOperationException e) {
+            Log.e(TAG, "无法收起侧视浮窗", e);
+        }
+    }
+
+    private static final class CarState {
+        final long at;
+        final int gear;
+        final String turn;
+        final boolean hazard;
+        final long activeAt;
+        final int mode;
+        final boolean bsdLeft;
+        final boolean bsdRight;
+
+        CarState(long at, int gear, String turn, boolean hazard, long activeAt, int mode,
+                boolean bsdLeft, boolean bsdRight) {
+            this.at = at;
+            this.gear = gear;
+            this.turn = turn;
+            this.hazard = hazard;
+            this.activeAt = activeAt;
+            this.mode = mode;
+            this.bsdLeft = bsdLeft;
+            this.bsdRight = bsdRight;
         }
     }
 }

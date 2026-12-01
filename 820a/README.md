@@ -10,6 +10,11 @@
 
 ![主界面](docs/screenshots/ui.png)
 
+## v1.229
+
+本版本保留 v1.228 的侧视浮窗编辑功能。新安装需要重新确认本机 ADB 授权。
+有旧版的车机需要先卸载旧 APK，再安装当前自签名包。卸载会清除原有浮窗和开关设置。
+
 ## 功能
 
 | 功能 | 说明 |
@@ -22,17 +27,17 @@
 | 盲区提示 | 读取 `SCU_BSD_LEFT/RIGHT_WARNING`：后视镜左右红色竖条、侧视浮窗「⚠ 注意盲区」闪烁 |
 | 浮窗预设 | 还原 + 靠左上/左下/右上/右下/两侧 五种位置 |
 | 状态面板 | 悬浮窗权限、相机权限、ADB 授权、软件运行状态（两列显示） |
-| ADB 轮询总开关 | 关闭后完全不执行 ADB 命令，零后台开销 |
-| 保护逻辑 | 双闪抑制侧视、倒车让位、原厂 360 让位、非 D 档收起 |
+| ADB 轮询总开关 | 关闭后断开 ADB 会话并收起应用浮窗 |
+| 保护逻辑 | 双闪抑制侧视。倒车、非允许档位、原厂 360 占用或关键状态失效时让位 |
 
 ## 与上游（8295 版）的主要差异
 
 | 项目 | 上游 8295 | 本分支 820A |
 |---|---|---|
 | 系统 | Android 10 | Android 9 / API 28 |
-| 相机 | 8295 相机栈 | `Camera1.open(2)` + 厂商 `setCmdControlParameters`，Camera2 兜底设置 AVM 模式 |
-| AVM 模式 | `setAvmDisplayMode` | `AVM_DISPLAY_MODE` 属性 + 模式 8/17/21/22 切换 |
-| 状态检测 | L/R 转向灯属性 | 转向灯 + 档位 + 前台包名 + AVM 模式 + BSD 属性，多路合并一次查询 |
+| 相机 | 8295 相机栈 | `Camera1.open(2)` + 厂商 `setCmdControlParameters`，侧视仅使用 AVM 拼接输出 |
+| AVM 模式 | `setAvmDisplayMode` | `AVM_DISPLAY_MODE` 属性 + 模式 8/17/22 切换 |
+| 状态检测 | L/R 转向灯属性 | 转向灯 + 档位 + 前台包名 + AVM 模式 + BSD 属性，同一 ADB 会话按各项频率查询 |
 | 浮窗 | 基础浮窗 | 圆角、边框、拖动/缩放、旋转、翻转、位置预设、锁定 |
 | 其他 | — | 流媒体后视镜、盲区提示、ADB 轮询开关、CPU 优化 |
 
@@ -41,7 +46,7 @@
 ```
 src/com/xiaopeng/qa/camera/   本项目新增/重写的 Java 代码
 smali/com/xiaopeng/qa/camera/ 对基础 APK 的 smali 修改（服务、监控、主界面）
-tools/build.ps1               构建脚本（APK 注入式，需要自备基础 APK）
+tools/build.py                以仓库内 v1.228 APK 为基础构建 v1.229
 docs/功能说明.md               完整功能与实现说明
 docs/screenshots/             界面截图
 release/                      已构建的 APK
@@ -49,21 +54,19 @@ release/                      已构建的 APK
 
 ## 构建说明
 
-本项目**不是 Gradle 工程**，而是「基础 APK + smali 修改 + Java 补丁类注入」的方式构建：
+构建需要 Python 3.9+、Git、JDK 17+、Android SDK（API 28 或以上的 `android.jar` 和新版 build-tools）以及 Apktool **3.0.3**。脚本校验仓库内 v1.228 基础 APK，再应用补丁、删除旧 ADB 密钥资源、编译并注入 DEX，最后生成签名 APK。
 
-1. 自备基础 APK（820A 车机版，本项目不提供分发）；
-2. `apktool d` 反编译基础 APK；
-3. 用 `smali/` 下的文件覆盖对应 smali；
-4. `javac` 编译 `src/`（需 `android.jar`，API 28）→ `d8` 生成 `classes2.dex`；
-5. 将 `classes2.dex` 注入 APK，`zipalign` + `apksigner` 签名。
+```bash
+python3 820a/tools/build.py --sdk /path/to/android-sdk --apktool /path/to/apktool_3.0.3.jar
+```
 
-`tools/build.ps1` 是作者本地使用的脚本，路径需按实际情况修改。
+Windows 可以用 `820a/tools/build.ps1` 传入相同参数。默认输出 `820a/out/P7_ViewAssist_820A_v1.229.apk`。构建签名材料默认保存在用户目录的 `.local/share/p7-viewassist-signing`，后续升级应复用同一签名目录。构建签名与车机上生成的 ADB 配对密钥相互独立。
 
 ## 使用说明
 
 1. 使用前请先在车辆设置中关闭「转向激活全景影像」功能，否则无法使用该程序。
-2. 首次开启「ADB 轮询」时，车机会弹出 ADB 配对确认，请点击确认，确认后应用可能会自动重启一次，重新进入即可正常使用。
-3. 「调试模式」开启后，P 档也会显示画面，关闭后则只有在 D 档才显示画面。
+2. 首次开启「ADB 轮询」时，车机会弹出 ADB 配对确认，请点击确认，确认后状态面板会在收到有效车辆数据时更新。此前授权过旧版共享密钥的车机，可在系统开发者选项撤销旧调试授权，然后仅重新授权需要的设备及新版应用。
+3. D 档允许浮窗。打开「调试模式」可在 P 档驻车验证，N 档和 R 档会收起侧视与后视浮窗。
 4. 浮窗操作：单指拖动浮窗到合适位置（松手自动保存），双击浮窗进入编辑模式（编辑方式参见浮窗提示），再次双击退出编辑模式。
 5. 若画面调整乱了调不回来，可以点击「还原浮窗设置」，浮窗位置、形状、画面与视角将全部恢复默认。
 6. 本程序仅作为个人测试使用，禁止商用、禁止传播！
@@ -76,7 +79,7 @@ release/                      已构建的 APK
 - 使用需要车机已开启 ADB 与悬浮窗权限；请自行评估风险。
 - 因使用本项目造成的问题，作者不承担责任。
 - 上游项目未提供开源许可证，本分支不主张对上游代码的所有权；如涉及版权问题请联系删除。
-- `release/` 中的 APK 使用应用内自签名密钥，不含任何个人密钥。
+- `release/` 中的 v1.228 是历史构建基线。v1.229 APK 不含 ADB 私钥资源。
 
 ## 致谢
 
@@ -93,5 +96,5 @@ XPeng P7 **820A** head unit (Android 9). It adds turn-signal side-view overlays,
 a streaming rear-view mirror, BSD (blind-spot) warnings, rotation/mirror toggles,
 window presets, an ADB polling master switch and CPU optimisations.
 
-Built by patching a base APK (smali) plus injected Java helper classes — not a Gradle project.
+The v1.229 build patches the checked-in v1.228 base, removes the shared ADB key, and injects edited Java helpers.
 For personal/educational use only. Non-commercial. Use at your own risk.

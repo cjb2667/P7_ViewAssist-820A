@@ -1,0 +1,1421 @@
+--- a/smali/com/xiaopeng/qa/camera/CameraOverlayService.smali
++++ b/smali/com/xiaopeng/qa/camera/CameraOverlayService.smali
+@@ -70,2 +69,0 @@
+-.field private adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+@@ -117,2 +114,0 @@
+-
+-.field private monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+@@ -3563,98 +3559,12 @@
+-    .locals 8
+-
+-    move-object v5, p0
+-
+-    iget-object v6, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->textureView:Landroid/view/TextureView;
+-
+-    iget-object v7, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->direction:Ljava/lang/String;
+-
+-    invoke-static {v5, v6, v7}, Lcom/xiaopeng/qa/camera/Camera1Preview;->open(Landroid/content/Context;Landroid/view/TextureView;Ljava/lang/String;)Z
+-
+-    move-result v5
+-
+-    if-eqz v5, :cond_0
+-
+-    return-void
+-
+-    :cond_0
+-    const-string v0, "android.permission.CAMERA"
+-
+-    .line 1481
+-    invoke-virtual {p0, v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->checkSelfPermission(Ljava/lang/String;)I
+-
+-    move-result v0
+-
+-    const-string v1, "CameraAssist"
+-
+-    if-eqz v0, :cond_1
+-
+-    const-string v0, "no CAMERA permission"
+-
+-    .line 1483
+-    invoke-static {v1, v0}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
+-
+-    return-void
+-
+-    .line 1487
+-    :cond_1
+-    :try_start_0
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->cameraManager:Landroid/hardware/camera2/CameraManager;
+-
+-    invoke-virtual {v0}, Landroid/hardware/camera2/CameraManager;->getCameraIdList()[Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    .line 1488
+-    array-length v2, v0
+-
+-    if-nez v2, :cond_2
+-
+-    const-string v0, "no camera device"
+-
+-    .line 1489
+-    invoke-static {v1, v0}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
+-
+-    return-void
+-
+-    .line 1492
+-    :cond_2
+-    invoke-direct {p0, v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->pickCameraId([Ljava/lang/String;)Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    iput-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->cameraId:Ljava/lang/String;
+-
+-    .line 1493
+-    iget-object v2, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->direction:Ljava/lang/String;
+-
+-    iput-object v2, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->openedDirection:Ljava/lang/String;
+-
+-    .line 1494
+-    iget-object v2, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->cameraManager:Landroid/hardware/camera2/CameraManager;
+-
+-    iget-object v3, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->deviceCallback:Landroid/hardware/camera2/CameraDevice$StateCallback;
+-
+-    iget-object v4, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->bgHandler:Landroid/os/Handler;
+-
+-    invoke-virtual {v2, v0, v3, v4}, Landroid/hardware/camera2/CameraManager;->openCamera(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V
+-    :try_end_0
+-    .catch Landroid/hardware/camera2/CameraAccessException; {:try_start_0 .. :try_end_0} :catch_1
+-    .catch Ljava/lang/SecurityException; {:try_start_0 .. :try_end_0} :catch_0
+-
+-    goto :goto_1
+-
+-    :catch_0
+-    move-exception v0
+-
+-    goto :goto_0
+-
+-    :catch_1
+-    move-exception v0
+-
+-    :goto_0
+-    const-string v2, "openCamera failed"
+-
+-    .line 1496
+-    invoke-static {v1, v2, v0}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+-
+-    :goto_1
++    .locals 3
++
++    # 其他相机没有与侧视裁切匹配的 AVM 拼接画面。
++    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->textureView:Landroid/view/TextureView;
++    iget-object v1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->direction:Ljava/lang/String;
++    invoke-static {p0, v0, v1}, Lcom/xiaopeng/qa/camera/Camera1Preview;->open(Landroid/content/Context;Landroid/view/TextureView;Ljava/lang/String;)Z
++    move-result v2
++    if-nez v2, :ready
++
++    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->hideOverlayAndCamera()V
++
++    :ready
+@@ -4153,80 +4062,0 @@
+-.method private readRawAdbKey()[B
+-    .locals 6
+-
+-    const/4 v0, 0x0
+-
+-    .line 375
+-    :try_start_0
+-    invoke-virtual {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->getResources()Landroid/content/res/Resources;
+-
+-    move-result-object v1
+-
+-    const/high16 v2, 0x7f060000
+-
+-    invoke-virtual {v1, v2}, Landroid/content/res/Resources;->openRawResource(I)Ljava/io/InputStream;
+-
+-    move-result-object v1
+-
+-    .line 376
+-    new-instance v2, Ljava/io/ByteArrayOutputStream;
+-
+-    invoke-direct {v2}, Ljava/io/ByteArrayOutputStream;-><init>()V
+-
+-    const/16 v3, 0x1000
+-
+-    new-array v3, v3, [B
+-
+-    .line 379
+-    :goto_0
+-    invoke-virtual {v1, v3}, Ljava/io/InputStream;->read([B)I
+-
+-    move-result v4
+-
+-    const/4 v5, -0x1
+-
+-    if-eq v4, v5, :cond_0
+-
+-    .line 380
+-    invoke-virtual {v2, v3, v0, v4}, Ljava/io/ByteArrayOutputStream;->write([BII)V
+-
+-    goto :goto_0
+-
+-    .line 382
+-    :cond_0
+-    invoke-virtual {v1}, Ljava/io/InputStream;->close()V
+-
+-    .line 383
+-    invoke-virtual {v2}, Ljava/io/ByteArrayOutputStream;->toByteArray()[B
+-
+-    move-result-object v0
+-    :try_end_0
+-    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
+-
+-    return-object v0
+-
+-    :catch_0
+-    move-exception v1
+-
+-    .line 385
+-    new-instance v2, Ljava/lang/StringBuilder;
+-
+-    const-string v3, "\u8bfb\u53d6\u5185\u7f6e\u5bc6\u94a5\u5931\u8d25: "
+-
+-    invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {v1}, Ljava/lang/Exception;->getMessage()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-static {v1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    new-array v0, v0, [B
+-
+-    return-object v0
+-.end method
+@@ -5495 +5325 @@
+-    .line 518
++
+@@ -5497,8 +5326,0 @@
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->lastActiveDir:Ljava/lang/String;
+-
+-    invoke-virtual {p1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+-
+-    move-result v0
+-
+-    if-eqz v0, :cond_2
+-
+@@ -5506,26 +5328 @@
+-
+-    if-eqz v0, :cond_2
+-
+-    nop
+-
+-    nop
+-
+-    nop
+-
+-    nop
+-
+-    const-string p1, "\u540c\u65b9\u5411\u4fe1\u53f7\u6301\u7eed\u4eae\u8d77\uff0c\u5ffd\u7565\u91cd\u590d\u89e6\u53d1\uff0c\u4e0d\u91cd\u53d1 AVM \u89c6\u89d2"
+-
+-    .line 519
+-    invoke-static {p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    return-void
+-
+-    .line 522
+-    :cond_2
+-    iput-object p1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->lastActiveDir:Ljava/lang/String;
+-
+-    .line 523
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->direction:Ljava/lang/String;
+-
+-    .line 524
++    iget-object v1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->direction:Ljava/lang/String;
+@@ -5534,12 +5331,4 @@
+-    .line 527
+-    iget-object v1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->overlayView:Landroid/view/View;
+-
+-    if-eqz v1, :cond_3
+-
+-    invoke-virtual {p1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+-
+-    move-result v0
+-
+-    if-nez v0, :cond_3
+-
+-    .line 528
++    if-eqz v0, :create
++    invoke-virtual {p1, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++    move-result v1
++    if-nez v1, :ready
+@@ -5547,34 +5336,3 @@
+-
+-    :cond_3
+-    const-string v0, "MANUAL"
+-
+-    .line 532
+-    invoke-virtual {v0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+-
+-    move-result v0
+-
+-    if-nez v0, :cond_6
+-
+-    .line 533
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->getAvmBinding(Ljava/lang/String;)I
+-
+-    move-result v0
+-
+-    const/4 v1, -0x1
+-
+-    if-eq v0, v1, :cond_6
+-
+-    const/4 p1, 0x1
+-
+-    .line 535
+-    iput-boolean p1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->avmModeActive:Z
+-
+-    .line 536
+-    iget-object p1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->overlayView:Landroid/view/View;
+-
+-    if-nez p1, :cond_4
+-
+-    .line 537
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->startForegroundCompat()V
+-
+-    .line 538
++    goto :ready
++
++    :create
+@@ -5582 +5339,0 @@
+-
+@@ -5585,20 +5342 @@
+-    goto :goto_1
+-
+-    .line 540
+-    :cond_4
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->updateLabel()V
+-
+-    .line 542
+-    :goto_1
+-    iget-object p1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->cameraDevice:Landroid/hardware/camera2/CameraDevice;
+-
+-    if-eqz p1, :cond_5
+-
+-    .line 543
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->closeCameraOnly()V
+-
+-    .line 545
+-    :cond_5
+-    invoke-direct {p0, v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->sendAvmMode(I)V
+-
+-    .line 548
++    :ready
+@@ -5606,67 +5343,0 @@
+-
+-    return-void
+-
+-    :cond_6
+-    const/4 v0, 0x0
+-
+-    .line 552
+-    iput-boolean v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->avmModeActive:Z
+-
+-    .line 553
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->overlayView:Landroid/view/View;
+-
+-    if-nez v0, :cond_7
+-
+-    .line 554
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->startForegroundCompat()V
+-
+-    .line 555
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->ensureOverlay()V
+-
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->applyOverlaySizeInternal()V
+-
+-    .line 556
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->openCamera()V
+-
+-    goto :goto_2
+-
+-    .line 557
+-    :cond_7
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->cameraDevice:Landroid/hardware/camera2/CameraDevice;
+-
+-    if-nez v0, :cond_8
+-
+-    .line 559
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->startForegroundCompat()V
+-
+-    .line 560
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->openCamera()V
+-
+-    goto :goto_2
+-
+-    .line 561
+-    :cond_8
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->openedDirection:Ljava/lang/String;
+-
+-    invoke-virtual {p1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+-
+-    move-result p1
+-
+-    if-nez p1, :cond_9
+-
+-    .line 563
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->startForegroundCompat()V
+-
+-    .line 564
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->closeCameraOnly()V
+-
+-    .line 565
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->openCamera()V
+-
+-    goto :goto_2
+-
+-    .line 567
+-    :cond_9
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->updateLabel()V
+-
+-    :goto_2
+@@ -5820,5 +5491,8 @@
+-    .locals 7
+-
+-    const-string v0, "\u8054\u52a8\u5df2\u5f00\u542f\uff0cADB \u8f6e\u8be2\u542f\u52a8 ("
+-
+-    .line 317
++    .locals 2
++
++    # 联动只控制侧视，车机状态会话同时供后视镜使用。
++    invoke-static {p0}, Lcom/xiaopeng/qa/camera/OverlayPresets;->isAdbPolling(Landroid/content/Context;)Z
++    move-result v0
++    if-eqz v0, :disabled
++
++    const/4 v0, 0x1
+@@ -5826,149 +5500,4 @@
+-
+-    invoke-virtual {v1}, Ljava/util/concurrent/atomic/AtomicBoolean;->get()Z
+-
+-    move-result v2
+-
+-    const-string v3, ":"
+-
+-    if-eqz v2, :cond_0
+-
+-    .line 319
+-    new-instance v0, Ljava/lang/StringBuilder;
+-
+-    const-string v1, "\u8054\u52a8\u5df2\u5728\u8fd0\u884c\uff0c\u66f4\u65b0 ADB \u53c2\u6570 "
+-
+-    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0, p2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    return-void
+-
+-    .line 322
+-    :cond_0
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->readRawAdbKey()[B
+-
+-    move-result-object v2
+-
+-    .line 323
+-    array-length v4, v2
+-
+-    if-nez v4, :cond_1
+-
+-    const-string p1, "\u5185\u7f6e\u5bc6\u94a5\u8bfb\u53d6\u5931\u8d25\uff0c\u65e0\u6cd5\u5efa\u7acb ADB \u8fde\u63a5"
+-
+-    .line 324
+-    invoke-static {p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    return-void
+-
+-    .line 328
+-    :cond_1
+-    :try_start_0
+-    new-instance v4, Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    invoke-direct {v4, p1, p2, v2}, Lcom/xiaopeng/qa/camera/AdbClient;-><init>(Ljava/lang/String;I[B)V
+-
+-    iput-object v4, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    .line 329
+-    new-instance v2, Lcom/xiaopeng/qa/camera/SignalMonitor;
+-
+-    iget-object v4, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    const-wide/16 v5, 0xfa
+-
+-    invoke-direct {v2, v4, p0, v5, v6}, Lcom/xiaopeng/qa/camera/SignalMonitor;-><init>(Lcom/xiaopeng/qa/camera/AdbClient;Lcom/xiaopeng/qa/camera/SignalMonitor$Listener;J)V
+-
+-    iput-object v2, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+-
+-    .line 330
+-    invoke-virtual {v2}, Lcom/xiaopeng/qa/camera/SignalMonitor;->start()Z
+-
+-    move-result v2
+-
+-    if-eqz v2, :cond_2
+-
+-    const/4 v2, 0x1
+-
+-    .line 331
+-    invoke-virtual {v1, v2}, Ljava/util/concurrent/atomic/AtomicBoolean;->set(Z)V
+-
+-    .line 332
+-    new-instance v1, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v1, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+-
+-    const-string p1, ")"
+-
+-    invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    const-string p1, "\u8054\u52a8\u8f6e\u8be2\u8fd0\u884c\u4e2d \u00b7 \u8f6c\u5411\u706f\u5f39\u7a97\u5c31\u7eea"
+-
+-    .line 333
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->updateNotificationText(Ljava/lang/String;)V
+-
+-    goto :goto_0
+-
+-    :cond_2
+-    const-string p1, "\u65e7\u8f6e\u8be2\u7ebf\u7a0b\u4ecd\u5728\u9000\u51fa\uff08Socket read \u6700\u957f 15s\uff09\uff0c\u8bf7\u7a0d\u540e\u91cd\u65b0\u5f00\u542f\u8054\u52a8"
+-
+-    .line 335
+-    invoke-static {p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    const/4 p1, 0x0
+-
+-    .line 336
+-    iput-object p1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    .line 337
+-    iput-object p1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+-    :try_end_0
+-    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
+-
+-    goto :goto_0
+-
+-    :catch_0
+-    move-exception p1
+-
+-    .line 340
+-    new-instance p2, Ljava/lang/StringBuilder;
+-
+-    const-string v0, "\u521d\u59cb\u5316\u5931\u8d25: "
+-
+-    invoke-direct {p2, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p1}, Ljava/lang/Exception;->getMessage()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {p2, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    :goto_0
++    invoke-virtual {v1, v0}, Ljava/util/concurrent/atomic/AtomicBoolean;->set(Z)V
++    invoke-static {p0}, Lcom/xiaopeng/qa/camera/SignalGate;->startLink(Landroid/content/Context;)V
++
++    :disabled
+@@ -6002,31 +5531,5 @@
+-    .line 346
+-    sget-object v0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->linkActive:Ljava/util/concurrent/atomic/AtomicBoolean;
+-
+-    const/4 v1, 0x0
+-
+-    invoke-virtual {v0, v1}, Ljava/util/concurrent/atomic/AtomicBoolean;->set(Z)V
+-
+-    .line 347
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+-
+-    const/4 v1, 0x0
+-
+-    if-eqz v0, :cond_0
+-
+-    .line 348
+-    invoke-virtual {v0}, Lcom/xiaopeng/qa/camera/SignalMonitor;->stop()V
+-
+-    .line 349
+-    iput-object v1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+-
+-    .line 351
+-    :cond_0
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    if-eqz v0, :cond_1
+-
+-    .line 352
+-    iput-object v1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    .line 354
+-    :cond_1
++    const/4 v0, 0x0
++    sget-object v1, Lcom/xiaopeng/qa/camera/CameraOverlayService;->linkActive:Ljava/util/concurrent/atomic/AtomicBoolean;
++    invoke-virtual {v1, v0}, Ljava/util/concurrent/atomic/AtomicBoolean;->set(Z)V
++    invoke-static {v0}, Lcom/xiaopeng/qa/camera/SignalGate;->setLinkEnabled(Z)V
++    iput-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->closeSuppressedDir:Ljava/lang/String;
+@@ -6034,11 +5537,8 @@
+-
+-    const-string v0, "\u8054\u52a8\u5df2\u5173\u95ed\uff0c\u8f6e\u8be2\u505c\u6b62"
+-
+-    .line 355
+-    invoke-static {v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    .line 356
+-    sget-object v0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->manualVisible:Ljava/util/concurrent/atomic/AtomicBoolean;
+-
+-    invoke-virtual {v0}, Ljava/util/concurrent/atomic/AtomicBoolean;->get()Z
+-
++    return-void
++.end method
++
++.method private stopSelfInternal()V
++    .locals 1
++
++    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->hideOverlayAndCamera()V
++    invoke-static {p0}, Lcom/xiaopeng/qa/camera/OverlayPresets;->isAdbPolling(Landroid/content/Context;)Z
+@@ -6046,36 +5546 @@
+-
+-    if-nez v0, :cond_2
+-
+-    .line 357
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->stopSelfInternal()V
+-
+-    :cond_2
+-    return-void
+-.end method
+-
+-.method private stopSelfInternal()V
+-    .locals 3
+-
+-    .line 363
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->hideOverlayAndCamera()V
+-
+-    .line 364
+-    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
+-
+-    const/16 v1, 0x18
+-
+-    const/4 v2, 0x1
+-
+-    if-lt v0, v1, :cond_0
+-
+-    .line 365
+-    invoke-virtual {p0, v2}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->stopForeground(I)V
+-
+-    goto :goto_0
+-
+-    .line 367
+-    :cond_0
+-    invoke-virtual {p0, v2}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->stopForeground(Z)V
+-
+-    .line 369
+-    :goto_0
++    if-nez v0, :keep_polling
+@@ -6083,0 +5549 @@
++    :keep_polling
+@@ -6745,213 +6211 @@
+-    .locals 7
+-
+-    const-string v0, "ADB \u6388\u6743\u60ac\u6d6e\u7a97(pm grant)\uff1a"
+-
+-    const-string v1, "pm grant "
+-
+-    const-string v2, "ADB \u6388\u6743\u60ac\u6d6e\u7a97(appops)\uff1a"
+-
+-    const-string v3, "appops set "
+-
+-    .line 487
+-    invoke-static {p0}, Landroid/provider/Settings;->canDrawOverlays(Landroid/content/Context;)Z
+-
+-    move-result v4
+-
+-    if-eqz v4, :cond_0
+-
+-    return-void
+-
+-    .line 490
+-    :cond_0
+-    iget-object v4, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    if-nez v4, :cond_1
+-
+-    return-void
+-
+-    :cond_1
+-    :try_start_0
+-    const-string v5, "ADB \u5df2\u8fde\u63a5\uff0c\u68c0\u6d4b\u5230\u60ac\u6d6e\u7a97\u672a\u6388\u6743\uff0c\u81ea\u52a8\u7533\u8bf7\u6743\u9650\u2026"
+-
+-    .line 495
+-    invoke-static {v5}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    .line 496
+-    new-instance v5, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v5, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->getPackageName()Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    invoke-virtual {v5, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    const-string v3, " SYSTEM_ALERT_WINDOW allow"
+-
+-    invoke-virtual {v5, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    invoke-virtual {v4, v3}, Lcom/xiaopeng/qa/camera/AdbClient;->exec(Ljava/lang/String;)Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    .line 497
+-    new-instance v5, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v5, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-    :try_end_0
+-    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
+-
+-    const-string v2, "\u5df2\u6267\u884c\uff08\u65e0\u8f93\u51fa\uff09"
+-
+-    if-eqz v3, :cond_3
+-
+-    :try_start_1
+-    invoke-virtual {v3}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object v6
+-
+-    invoke-virtual {v6}, Ljava/lang/String;->isEmpty()Z
+-
+-    move-result v6
+-
+-    if-eqz v6, :cond_2
+-
+-    goto :goto_0
+-
+-    :cond_2
+-    invoke-virtual {v3}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    goto :goto_1
+-
+-    :cond_3
+-    :goto_0
+-    move-object v3, v2
+-
+-    :goto_1
+-    invoke-virtual {v5, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    invoke-static {v3}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    .line 498
+-    invoke-static {p0}, Landroid/provider/Settings;->canDrawOverlays(Landroid/content/Context;)Z
+-
+-    move-result v3
+-
+-    if-nez v3, :cond_6
+-
+-    .line 499
+-    new-instance v3, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v3, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->getPackageName()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    const-string v1, " android.permission.SYSTEM_ALERT_WINDOW"
+-
+-    invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v4, v1}, Lcom/xiaopeng/qa/camera/AdbClient;->exec(Ljava/lang/String;)Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    .line 500
+-    new-instance v3, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v3, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    if-eqz v1, :cond_5
+-
+-    invoke-virtual {v1}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    invoke-virtual {v0}, Ljava/lang/String;->isEmpty()Z
+-
+-    move-result v0
+-
+-    if-eqz v0, :cond_4
+-
+-    goto :goto_2
+-
+-    :cond_4
+-    invoke-virtual {v1}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object v2
+-
+-    :cond_5
+-    :goto_2
+-    invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    invoke-static {v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    .line 502
+-    :cond_6
+-    invoke-static {p0}, Landroid/provider/Settings;->canDrawOverlays(Landroid/content/Context;)Z
+-
+-    move-result v0
+-
+-    if-eqz v0, :cond_7
+-
+-    const-string v0, "\u60ac\u6d6e\u7a97\u6743\u9650\u5df2\u751f\u6548\uff0c\u6d6e\u7a97\u53ef\u6b63\u5e38\u5f39\u51fa"
+-
+-    .line 503
+-    invoke-static {v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    goto :goto_3
+-
+-    :cond_7
+-    const-string v0, "\u60ac\u6d6e\u7a97\u6388\u6743\u547d\u4ee4\u5df2\u6267\u884c\uff0c\u4f46\u5c1a\u672a\u751f\u6548\uff0c\u8bf7\u786e\u8ba4\u8f66\u673a\u5141\u8bb8"
+-
+-    .line 505
+-    invoke-static {v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-    :try_end_1
+-    .catch Ljava/lang/Exception; {:try_start_1 .. :try_end_1} :catch_0
+-
+-    goto :goto_3
+-
+-    :catch_0
+-    move-exception v0
+-
+-    .line 508
+-    new-instance v1, Ljava/lang/StringBuilder;
+-
+-    const-string v2, "ADB \u81ea\u52a8\u6388\u6743\u60ac\u6d6e\u7a97\u5931\u8d25\uff08\u4e0d\u5f71\u54cd\u8054\u52a8\uff09\uff1a"
+-
+-    invoke-direct {v1, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {v0}, Ljava/lang/Exception;->getMessage()Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    invoke-static {v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->serviceLog(Ljava/lang/String;)V
+-
+-    :goto_3
++    .locals 0
+@@ -6975,28 +6229 @@
+-    invoke-static {p0}, Lcom/xiaopeng/qa/camera/OverlayPresets;->isAdbPolling(Landroid/content/Context;)Z
+-
+-    move-result v0
+-
+-    if-eqz v0, :cond_1
+-
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    if-nez v0, :cond_0
+-
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->readRawAdbKey()[B
+-
+-    move-result-object v0
+-
+-    new-instance v1, Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    const-string v2, "127.0.0.1"
+-
+-    const/16 v3, 0x15b3
+-
+-    invoke-direct {v1, v2, v3, v0}, Lcom/xiaopeng/qa/camera/AdbClient;-><init>(Ljava/lang/String;I[B)V
+-
+-    iput-object v1, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->adb:Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    :cond_0
+-    invoke-static {p0}, Lcom/xiaopeng/qa/camera/SignalGate;->attach(Ljava/lang/Object;)V
+-
+-    :cond_1
++    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->createNotificationChannel()V
+@@ -7004,2 +6230,0 @@
+-
+-    invoke-static {p0}, Lcom/xiaopeng/qa/camera/RearMirror;->restoreIfEnabled(Landroid/content/Context;)V
+@@ -7065,2 +6290,11 @@
+-    .line 273
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/CameraOverlayService;->createNotificationChannel()V
++    # 初始化界面句柄后再启动车辆状态巡检和后视镜。
++    invoke-static {p0}, Lcom/xiaopeng/qa/camera/OverlayPresets;->isAdbPolling(Landroid/content/Context;)Z
++    move-result v0
++    if-eqz v0, :polling_disabled
++
++    new-instance v0, Lcom/xiaopeng/qa/camera/AdbClient;
++    invoke-direct {v0, p0}, Lcom/xiaopeng/qa/camera/AdbClient;-><init>(Landroid/content/Context;)V
++    invoke-static {p0, v0}, Lcom/xiaopeng/qa/camera/SignalGate;->attach(Landroid/content/Context;Lcom/xiaopeng/qa/camera/AdbClient;)V
++    invoke-static {p0}, Lcom/xiaopeng/qa/camera/RearMirror;->restoreIfEnabled(Landroid/content/Context;)V
++
++    :polling_disabled
+@@ -7080,13 +6313,0 @@
+-
+-    .line 1774
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+-
+-    if-eqz v0, :cond_0
+-
+-    .line 1775
+-    invoke-virtual {v0}, Lcom/xiaopeng/qa/camera/SignalMonitor;->stop()V
+-
+-    const/4 v0, 0x0
+-
+-    .line 1776
+-    iput-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->monitor:Lcom/xiaopeng/qa/camera/SignalMonitor;
+@@ -7148,11 +6369,6 @@
+-    .locals 2
+-
+-    .line 447
+-    iget-object v0, p0, Lcom/xiaopeng/qa/camera/CameraOverlayService;->mainHandler:Landroid/os/Handler;
+-
+-    new-instance v1, Lcom/xiaopeng/qa/camera/CameraOverlayService$2;
+-
+-    invoke-direct {v1, p0, p2, p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService$2;-><init>(Lcom/xiaopeng/qa/camera/CameraOverlayService;ZLjava/lang/String;)V
+-
+-    invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+-
++    .locals 1
++
++    # 车辆状态巡检在主线程派发，避免已过期的显示请求滞留在队列里。
++    new-instance v0, Lcom/xiaopeng/qa/camera/CameraOverlayService$2;
++    invoke-direct {v0, p0, p2, p1}, Lcom/xiaopeng/qa/camera/CameraOverlayService$2;-><init>(Lcom/xiaopeng/qa/camera/CameraOverlayService;ZLjava/lang/String;)V
++    invoke-virtual {v0}, Lcom/xiaopeng/qa/camera/CameraOverlayService$2;->run()V
+@@ -7190,0 +6407 @@
++    invoke-static {}, Lcom/xiaopeng/qa/camera/SignalGate;->refreshOverlay()V
+--- a/smali/com/xiaopeng/qa/camera/MainActivity.smali
++++ b/smali/com/xiaopeng/qa/camera/MainActivity.smali
+@@ -167,295 +166,0 @@
+-.method private autoGrant(Ljava/lang/String;I)V
+-    .locals 8
+-
+-    const-string v0, "ADB \u6388\u6743\u60ac\u6d6e\u7a97\uff1a"
+-
+-    const-string v1, "ADB \u6388\u6743\u76f8\u673a\uff1a"
+-
+-    const-string v2, "appops set "
+-
+-    const-string v3, "pm grant "
+-
+-    const-string v4, "ADB \u81ea\u52a8\u6388\u6743\u5931\u8d25\uff08\u4e0d\u5f71\u54cd\u8054\u52a8\u5f00\u5173\uff09\uff1a"
+-
+-    .line 266
+-    :try_start_0
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/MainActivity;->readRawAdbKey()[B
+-
+-    move-result-object v5
+-    :try_end_0
+-    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_2
+-
+-    const/4 v6, 0x0
+-
+-    .line 273
+-    :try_start_1
+-    new-instance v7, Lcom/xiaopeng/qa/camera/AdbClient;
+-
+-    invoke-direct {v7, p1, p2, v5}, Lcom/xiaopeng/qa/camera/AdbClient;-><init>(Ljava/lang/String;I[B)V
+-    :try_end_1
+-    .catch Ljava/lang/Exception; {:try_start_1 .. :try_end_1} :catch_1
+-    .catchall {:try_start_1 .. :try_end_1} :catchall_1
+-
+-    :try_start_2
+-    const-string p1, "android.permission.CAMERA"
+-
+-    .line 274
+-    invoke-virtual {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->checkSelfPermission(Ljava/lang/String;)I
+-
+-    move-result p1
+-    :try_end_2
+-    .catch Ljava/lang/Exception; {:try_start_2 .. :try_end_2} :catch_0
+-    .catchall {:try_start_2 .. :try_end_2} :catchall_0
+-
+-    if-nez p1, :cond_0
+-
+-    const/4 p1, 0x1
+-
+-    goto :goto_0
+-
+-    :cond_0
+-    const/4 p1, 0x0
+-
+-    :goto_0
+-    const-string p2, "\u5df2\u6267\u884c\uff08\u65e0\u8f93\u51fa\uff09"
+-
+-    if-nez p1, :cond_3
+-
+-    .line 277
+-    :try_start_3
+-    new-instance p1, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {p1, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p0}, Lcom/xiaopeng/qa/camera/MainActivity;->getPackageName()Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    invoke-virtual {p1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    const-string v3, " android.permission.CAMERA"
+-
+-    invoke-virtual {p1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {v7, p1}, Lcom/xiaopeng/qa/camera/AdbClient;->exec(Ljava/lang/String;)Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    .line 278
+-    new-instance v3, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v3, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    if-eqz p1, :cond_2
+-
+-    invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v1}, Ljava/lang/String;->isEmpty()Z
+-
+-    move-result v1
+-
+-    if-eqz v1, :cond_1
+-
+-    goto :goto_1
+-
+-    :cond_1
+-    invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    goto :goto_2
+-
+-    :cond_2
+-    :goto_1
+-    move-object p1, p2
+-
+-    :goto_2
+-    invoke-virtual {v3, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->appendLog(Ljava/lang/String;)V
+-
+-    goto :goto_3
+-
+-    :cond_3
+-    const-string p1, "\u76f8\u673a\u6743\u9650\u5df2\u6388\u4e88\uff0c\u8df3\u8fc7\u6388\u6743\u547d\u4ee4"
+-
+-    .line 280
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->appendLog(Ljava/lang/String;)V
+-
+-    .line 282
+-    :goto_3
+-    invoke-direct {p0}, Lcom/xiaopeng/qa/camera/MainActivity;->hasOverlay()Z
+-
+-    move-result p1
+-
+-    if-nez p1, :cond_6
+-
+-    .line 283
+-    new-instance p1, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {p1, v2}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p0}, Lcom/xiaopeng/qa/camera/MainActivity;->getPackageName()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {p1, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    const-string v1, " SYSTEM_ALERT_WINDOW allow"
+-
+-    invoke-virtual {p1, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {v7, p1}, Lcom/xiaopeng/qa/camera/AdbClient;->exec(Ljava/lang/String;)Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    .line 284
+-    new-instance v1, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v1, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    if-eqz p1, :cond_5
+-
+-    invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object v0
+-
+-    invoke-virtual {v0}, Ljava/lang/String;->isEmpty()Z
+-
+-    move-result v0
+-
+-    if-eqz v0, :cond_4
+-
+-    goto :goto_4
+-
+-    :cond_4
+-    invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
+-
+-    move-result-object p2
+-
+-    :cond_5
+-    :goto_4
+-    invoke-virtual {v1, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->appendLog(Ljava/lang/String;)V
+-
+-    goto :goto_5
+-
+-    :cond_6
+-    const-string p1, "\u60ac\u6d6e\u7a97\u6743\u9650\u5df2\u6388\u4e88\uff0c\u8df3\u8fc7\u6388\u6743\u547d\u4ee4"
+-
+-    .line 286
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->appendLog(Ljava/lang/String;)V
+-    :try_end_3
+-    .catch Ljava/lang/Exception; {:try_start_3 .. :try_end_3} :catch_0
+-    .catchall {:try_start_3 .. :try_end_3} :catchall_0
+-
+-    .line 291
+-    :goto_5
+-    invoke-virtual {v7}, Lcom/xiaopeng/qa/camera/AdbClient;->close()V
+-
+-    goto :goto_7
+-
+-    :catchall_0
+-    move-exception p1
+-
+-    move-object v6, v7
+-
+-    goto :goto_8
+-
+-    :catch_0
+-    move-exception p1
+-
+-    move-object v6, v7
+-
+-    goto :goto_6
+-
+-    :catchall_1
+-    move-exception p1
+-
+-    goto :goto_8
+-
+-    :catch_1
+-    move-exception p1
+-
+-    .line 289
+-    :goto_6
+-    :try_start_4
+-    new-instance p2, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {p2, v4}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p1}, Ljava/lang/Exception;->getMessage()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {p2, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->appendLog(Ljava/lang/String;)V
+-    :try_end_4
+-    .catchall {:try_start_4 .. :try_end_4} :catchall_1
+-
+-    if-eqz v6, :cond_7
+-
+-    .line 291
+-    invoke-virtual {v6}, Lcom/xiaopeng/qa/camera/AdbClient;->close()V
+-
+-    :cond_7
+-    :goto_7
+-    return-void
+-
+-    :goto_8
+-    if-eqz v6, :cond_8
+-
+-    invoke-virtual {v6}, Lcom/xiaopeng/qa/camera/AdbClient;->close()V
+-
+-    .line 292
+-    :cond_8
+-    throw p1
+-
+-    :catch_2
+-    move-exception p1
+-
+-    .line 268
+-    new-instance p2, Ljava/lang/StringBuilder;
+-
+-    const-string v0, "\u8bfb\u53d6 adb_key.pem \u5931\u8d25\uff0c\u8df3\u8fc7\u81ea\u52a8\u6388\u6743\uff1a"
+-
+-    invoke-direct {p2, v0}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+-
+-    invoke-virtual {p1}, Ljava/lang/Exception;->getMessage()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {p2, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-direct {p0, p1}, Lcom/xiaopeng/qa/camera/MainActivity;->appendLog(Ljava/lang/String;)V
+-
+-    return-void
+-.end method
+@@ -554 +259 @@
+-    invoke-direct {p0, v0, v1}, Lcom/xiaopeng/qa/camera/MainActivity;->autoGrant(Ljava/lang/String;I)V
++    # 共享 ADB 会话在后台处理车机授权。
+@@ -634,70 +338,0 @@
+-.method private readRawAdbKey()[B
+-    .locals 5
+-    .annotation system Ldalvik/annotation/Throws;
+-        value = {
+-            Ljava/lang/Exception;
+-        }
+-    .end annotation
+-
+-    .line 297
+-    invoke-virtual {p0}, Lcom/xiaopeng/qa/camera/MainActivity;->getResources()Landroid/content/res/Resources;
+-
+-    move-result-object v0
+-
+-    const/high16 v1, 0x7f060000
+-
+-    invoke-virtual {v0, v1}, Landroid/content/res/Resources;->openRawResource(I)Ljava/io/InputStream;
+-
+-    move-result-object v0
+-
+-    .line 299
+-    :try_start_0
+-    new-instance v1, Ljava/io/ByteArrayOutputStream;
+-
+-    invoke-direct {v1}, Ljava/io/ByteArrayOutputStream;-><init>()V
+-
+-    const/16 v2, 0x1000
+-
+-    new-array v2, v2, [B
+-
+-    .line 302
+-    :goto_0
+-    invoke-virtual {v0, v2}, Ljava/io/InputStream;->read([B)I
+-
+-    move-result v3
+-
+-    if-lez v3, :cond_0
+-
+-    const/4 v4, 0x0
+-
+-    invoke-virtual {v1, v2, v4, v3}, Ljava/io/ByteArrayOutputStream;->write([BII)V
+-
+-    goto :goto_0
+-
+-    .line 303
+-    :cond_0
+-    invoke-virtual {v1}, Ljava/io/ByteArrayOutputStream;->toByteArray()[B
+-
+-    move-result-object v1
+-    :try_end_0
+-    .catchall {:try_start_0 .. :try_end_0} :catchall_0
+-
+-    .line 305
+-    invoke-virtual {v0}, Ljava/io/InputStream;->close()V
+-
+-    return-object v1
+-
+-    :catchall_0
+-    move-exception v1
+-
+-    invoke-virtual {v0}, Ljava/io/InputStream;->close()V
+-
+-    .line 306
+-    goto :goto_2
+-
+-    :goto_1
+-    throw v1
+-
+-    :goto_2
+-    goto :goto_1
+-.end method
+--- a/smali_classes2/com/xiaopeng/qa/camera/OverlayPresets.smali
++++ b/smali_classes2/com/xiaopeng/qa/camera/OverlayPresets.smali
+@@ -1198,28 +1198,5 @@
+-    .locals 0
+-
+-    .line 790
+-    invoke-static {p0}, Lcom/xiaopeng/qa/camera/OverlayPresets;->isDebugMode(Landroid/content/Context;)Z
+-
+-    move-result p0
+-
+-    if-nez p0, :cond_1
+-
+-    invoke-static {}, Lcom/xiaopeng/qa/camera/SignalGate;->isDriveNow()Z
+-
+-    move-result p0
+-
+-    if-eqz p0, :cond_0
+-
+-    goto :goto_0
+-
+-    :cond_0
+-    const/4 p0, 0x0
+-
+-    goto :goto_1
+-
+-    :cond_1
+-    :goto_0
+-    const/4 p0, 0x1
+-
+-    :goto_1
+-    return p0
++    .locals 1
++
++    invoke-static {p0}, Lcom/xiaopeng/qa/camera/SignalGate;->canUseCamera(Landroid/content/Context;)Z
++    move-result v0
++    return v0
+--- a/smali_classes2/com/xiaopeng/qa/camera/OverlayPresets$15.smali
++++ b/smali_classes2/com/xiaopeng/qa/camera/OverlayPresets$15.smali
+@@ -44 +44 @@
+-    .locals 5
++    .locals 0
+@@ -46,58 +46 @@
+-    .line 1060
+-    const/4 v0, 0x1
+-
+-    invoke-static {v0}, Lcom/xiaopeng/qa/camera/OverlayPresets;->access$902(Z)Z
+-
+-    .line 1061
+-    invoke-static {}, Lcom/xiaopeng/qa/camera/SignalGate;->isSimBsd()Z
+-
+-    move-result v1
+-
+-    .line 1062
+-    xor-int/2addr v1, v0
+-
+-    const-string v2, "P7Sim"
+-
+-    new-instance v3, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+-
+-    const-string v4, "long press fired, sim="
+-
+-    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v3
+-
+-    invoke-static {v2, v3}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+-
+-    .line 1063
+-    invoke-static {v1}, Lcom/xiaopeng/qa/camera/SignalGate;->setSimBsd(Z)V
+-
+-    .line 1064
+-    iget-object v2, p0, Lcom/xiaopeng/qa/camera/OverlayPresets$15;->val$activity:Landroid/app/Activity;
+-
+-    .line 1065
+-    if-eqz v1, :cond_0
+-
+-    const-string v1, "\u76f2\u533a\u8c03\u8bd5\u5df2\u5f00\u542f\uff08\u6a21\u62df\u5de6\u53f3\u76f2\u533a\u6709\u8f66\uff09"
+-
+-    goto :goto_0
+-
+-    .line 1066
+-    :cond_0
+-    const-string v1, "\u76f2\u533a\u8c03\u8bd5\u5df2\u5173\u95ed"
+-
+-    .line 1064
+-    :goto_0
+-    invoke-static {v2, v1, v0}, Landroid/widget/Toast;->makeText(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;
+-
+-    move-result-object v0
+-
+-    .line 1067
+-    invoke-virtual {v0}, Landroid/widget/Toast;->show()V
+-
+-    .line 1068
++    # 车机运行时仅呈现实车 BSD 告警。

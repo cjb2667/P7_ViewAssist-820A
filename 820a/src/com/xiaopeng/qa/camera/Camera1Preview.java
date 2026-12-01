@@ -14,11 +14,7 @@ import android.util.Log;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -36,27 +32,18 @@ public final class Camera1Preview {
 
     private static final String TAG = "CameraAssist";
 
-    /** 原厂在 820A 上使用的 AVM 摄像头号，其余作为兜底。 */
-    private static final int[] CANDIDATE_IDS = {2, 0, 1, 3, 4, 5, 6, 7};
-
-    /** 打灯联动候选视角：8=四路拼接（左下/右下象限即左右鱼眼原图），失败再退回 2D 单视图。 */
-    private static final int[] MODES_LEFT = {8};
-    private static final int[] MODES_RIGHT = {8};
-    private static final int[] MODES_MANUAL = {22};  // 22=3D环视
+    private static final int AVM_CAMERA_ID = 2;
+    private static final int SIDE_MODE = 8;
+    private static final int MANUAL_MODE = 22;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static Context sContext;
     private static Camera sCamera;
-    private static int sCameraId = -1;
     private static TextureView sTextureView;
     private static String sDirection;
     private static int sWidth = 1280;
     private static int sHeight = 720;
-    private static boolean sPreviewing;
-    private static int sRetry;
-    private static int[] sModes = MODES_LEFT;
-    private static int sOpenRetries;
     private static Method sServiceLogMethod;
 
     private static final boolean DEBUG_LOG = false;
@@ -64,127 +51,65 @@ public final class Camera1Preview {
     private Camera1Preview() {
     }
 
-    /** 供 smali 调用：打开（或复用）Camera1 预览。返回 true 表示已接管，false 表示应回退到 Camera2。 */
+    /** 侧视裁切依赖 2 号 AVM 输出。无法打开或设置视角时收起浮窗。 */
     public static boolean open(Context context, TextureView textureView, String direction) {
-        sOpenRetries = 0;
-        sContext = context;
-        sDirection = direction;
-        if (sCamera != null && sTextureView != textureView) {
-            // 浮窗被重建（纹理变化）：先释放旧会话，避免新画面仍画到旧的 SurfaceTexture
-            log("Camera1: 浮窗纹理变化，释放旧会话");
-            release();
+        if (textureView == null || context.checkSelfPermission("android.permission.CAMERA")
+                != PackageManager.PERMISSION_GRANTED || SignalGate.shouldSuppress(context, direction)) {
+            return false;
         }
-        if (sCamera == null) {
-            sTextureView = textureView;
-            // 新会话：先隐藏浮窗，等第一帧就绪再淡入显示
-            setRootVisible(false);
-            log("Camera1: 开始打开摄像头（浮窗隐藏，画面就绪后显示）");
+        int mode = "MANUAL".equals(direction) ? MANUAL_MODE : SIDE_MODE;
+        if (sCamera != null && sTextureView == textureView
+                && ("MANUAL".equals(sDirection) == "MANUAL".equals(direction))) {
+            sDirection = direction;
+            return true;
         }
-        return openInternal(context, textureView, direction);
-    }
 
-    private static boolean openInternal(Context context, TextureView textureView, String direction) {
-        log("Camera1: open() 进入 dir=" + direction + " tv=" + textureView + " active=" + (sCamera != null));
-        if (context == null || textureView == null) {
-            log("Camera1: 上下文或 TextureView 为空，跳过");
-            setRootVisible(true);
-            return false;
-        }
-        if (context.checkSelfPermission("android.permission.CAMERA")
-                != PackageManager.PERMISSION_GRANTED) {
-            log("Camera1: 无相机权限，跳过");
-            setRootVisible(true);
-            return false;
-        }
-        if (SignalGate.factoryActiveNow()) {
-            // 原厂 360/窄道全景正在用 2 号摄像头：不要打开、更不要下发视角，否则会把原厂画面切成后视/四宫格
-            log("Camera1: 原厂 360/窄道全景占用中，取消本次预览");
-            SignalGate.requestHide("原厂全景占用中，取消本程序浮窗");
-            return true;
-        }
-        sDirection = direction;
-        int[] modes = modesFor(context, direction);
-        if (sCamera != null && sTextureView == textureView) {
-            sModes = modes;
-            log("Camera1: 复用摄像头 id=" + sCameraId + "，切换视角 display-mode=" + sModes[0]);
-            applyCurrentMode(false);
-            if (!sPreviewing) {
-                startPreviewWhenReady();
-            }
-            return true;
-        }
+        RearMirror.hide();
         release();
+        sContext = context;
         sTextureView = textureView;
+        sDirection = direction;
         applyRoundedCorners(textureView);
-        logEnvironment(context);
-        log("Camera1: 开始枚举摄像头，厂商 setCmdControlParameters=" + hasMethod(Camera.class, "setCmdControlParameters")
-                + " getCmdControlParameters=" + hasMethod(Camera.class, "getCmdControlParameters"));
-        int idOverride = readIntFile(context, "id.txt", -1);
-        if (idOverride >= 0) {
-            log("Camera1: 使用外部指定摄像头 id=" + idOverride);
-            try {
-                sCamera = Camera.open(idOverride);
-                sCameraId = idOverride;
-            } catch (Throwable t) {
-                log("Camera1: 指定摄像头打开失败 id=" + idOverride + " -> " + t);
+        setRootVisible(false);
+        try {
+            Camera camera = Camera.open(AVM_CAMERA_ID);
+            sCamera = camera;
+            if (camera == null) {
+                return false;
             }
-        } else {
-            for (int id : CANDIDATE_IDS) {
-                try {
-                    Camera camera = Camera.open(id);
-                    if (camera == null) {
-                        continue;
-                    }
-                    sCamera = camera;
-                    sCameraId = id;
-                    log("Camera1: 打开成功 id=" + id);
-                    break;
-                } catch (Throwable t) {
-                    log("Camera1: 打开失败 id=" + id + " -> " + t);
+            configure(camera);
+            if (!applyMode(camera, mode)) {
+                release();
+                return false;
+            }
+            camera.setErrorCallback((error, failedCamera) -> MAIN.post(() -> {
+                if (failedCamera == sCamera) {
+                    SignalGate.requestHide("AVM 预览已中断");
                 }
-            }
-        }
-        if (sCamera == null) {
-            log("Camera1: 所有候选摄像头均打开失败（可能被原厂 360/行车记录占用）");
-            scheduleReopen(context, textureView, direction);
+            }));
+            startPreviewWhenReady(camera, textureView);
+            return true;
+        } catch (Exception e) {
+            log("无法打开 AVM 摄像头：" + e);
+            release();
             return false;
         }
-        installErrorCallback(sCamera);
-        sModes = modes;
-        sOpenRetries = 0;
-        configure(sCamera, direction);
-        applyCurrentMode(true);
-        startPreviewWhenReady();
-        log("Camera1: open() 完成，已接管（id=" + sCameraId + "）");
-        return true;
     }
 
-    /** 当前是否由 Camera1 接管。 */
     public static boolean isActive() {
         return sCamera != null;
     }
 
-    /** 释放摄像头（幂等）。
-     *  注意：不再向 HAL 下发“恢复原厂视角”。实测当原厂 360 也在用 2 号摄像头时，
-     *  我们作为第二个客户端下发的任何 display-mode 都会被 HAL 翻成 17（后视），
-     *  反而把原厂画面顶掉；原厂自己打开时会重新下发它的视角，所以这里只做关闭。 */
+    /** 让位时仅释放自己的相机会话，由原厂重新设置视角。 */
     public static void release() {
-        setRootVisible(true);
-        final Camera camera = sCamera;
-        if (camera == null) {
-            sCameraId = -1;
-            sPreviewing = false;
-            sTextureView = null;
-            sContext = null;
-            return;
-        }
-        log("Camera1: 释放摄像头 id=" + sCameraId);
+        Camera camera = sCamera;
         sCamera = null;
-        sCameraId = -1;
-        sPreviewing = false;
         sTextureView = null;
         sContext = null;
-        closeCamera(camera);
+        sDirection = null;
+        if (camera != null) {
+            closeCamera(camera);
+        }
     }
 
     private static void closeCamera(Camera camera) {
@@ -206,141 +131,7 @@ public final class Camera1Preview {
         }
     }
 
-    /** 摄像头被 HAL 断开/被原厂抢占时，释放并自动重试，避免留下僵死会话。 */
-    private static void installErrorCallback(final Camera camera) {
-        try {
-            camera.setErrorCallback(new Camera.ErrorCallback() {
-                @Override
-                public void onError(int error, Camera cam) {
-                    final TextureView tv = sTextureView;
-                    final String dir = sDirection;
-                    final Context ctx = sContext;
-                    log("Camera1: 摄像头错误 error=" + error + "，释放后自动重试");
-                    MAIN.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (cam != sCamera) {
-                                return;
-                            }
-                            release();
-                            if (tv != null && ctx != null) {
-                                sTextureView = tv;
-                                sContext = ctx;
-                                scheduleReopen(ctx, tv, dir);
-                            }
-                        }
-                    });
-                }
-            });
-        } catch (Throwable t) {
-            log("Camera1: 注册错误回调失败: " + t);
-        }
-    }
-
-    private static int[] modesFor(Context context, String direction) {
-        int override = readModeOverride(context);
-        if (override > 0) {
-            log("Camera1: 使用外部配置视角 display-mode=" + override);
-            return new int[]{override};
-        }
-        if ("RIGHT".equals(direction)) {
-            return MODES_RIGHT;
-        }
-        if ("MANUAL".equals(direction)) {
-            return MODES_MANUAL;
-        }
-        return MODES_LEFT;
-    }
-
-    /** 支持用 adb 写文件临时改视角，便于不改包测试：
-     *  echo 18 > /sdcard/Android/data/com.xiaopeng.qa.camera/files/mode.txt */
-    private static int readModeOverride(Context context) {
-        try {
-            File dir = context.getExternalFilesDir(null);
-            if (dir != null) {
-                int value = readInt(new File(dir, "mode.txt"));
-                if (value > 0) {
-                    return value;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return 0;
-    }
-
-    private static int readInt(File file) {
-        if (file == null || !file.exists()) {
-            return 0;
-        }
-        BufferedReader reader = null;
-        try {
-            reader = new BufferedReader(new FileReader(file));
-            String line = reader.readLine();
-            if (line == null) {
-                return 0;
-            }
-            return Integer.parseInt(line.trim());
-        } catch (Throwable ignored) {
-            return 0;
-        } finally {
-            if (reader != null) {
-                try {
-                    reader.close();
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
-    /** 读取外部文件里的整数（用于临时指定摄像头 id）。 */
-    private static int readIntFile(Context context, String name, int def) {
-        try {
-            File dir = context.getExternalFilesDir(null);
-            if (dir == null) {
-                return def;
-            }
-            File file = new File(dir, name);
-            if (!file.exists()) {
-                return def;
-            }
-            BufferedReader reader = new BufferedReader(new FileReader(file));
-            String line = reader.readLine();
-            reader.close();
-            if (line == null) {
-                return def;
-            }
-            return Integer.parseInt(line.trim());
-        } catch (Throwable ignored) {
-            return def;
-        }
-    }
-
-    /** 摄像头被占用时，间隔 1 秒重试最多 3 次（原厂 360/记录仪可能短暂占用 2 号摄像头）。 */
-    private static void scheduleReopen(final Context context, final TextureView textureView, final String direction) {
-        if (sOpenRetries >= 3) {
-            // 重试用尽仍打不开：把浮窗显示出来（黑屏）并提示，避免留下一个看不见的窗口
-            setRootVisible(true);
-            try {
-                Toast.makeText(context, "摄像头被原厂全景占用，暂时无法显示", Toast.LENGTH_SHORT).show();
-            } catch (Throwable ignored) {
-            }
-            return;
-        }
-        sOpenRetries++;
-        final int attempt = sOpenRetries;
-        MAIN.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (sCamera != null || sTextureView != textureView || textureView == null) {
-                    return;
-                }
-                log("Camera1: 第 " + attempt + " 次重试打开摄像头");
-                openInternal(context, textureView, direction);
-            }
-        }, 1000L);
-    }
-
-    private static void configure(Camera camera, String direction) {
+    private static void configure(Camera camera) {
         try {
             Camera.Parameters parameters = camera.getParameters();
             if (parameters == null) {
@@ -387,8 +178,8 @@ public final class Camera1Preview {
             }
             try {
                 Camera.CameraInfo info = new Camera.CameraInfo();
-                Camera.getCameraInfo(sCameraId, info);
-                log("Camera1: 参数 id=" + sCameraId + " size=" + width + "x" + height
+                Camera.getCameraInfo(AVM_CAMERA_ID, info);
+                log("Camera1: 参数 id=" + AVM_CAMERA_ID + " size=" + width + "x" + height
                         + " orientation=" + info.orientation + " facing=" + info.facing);
             } catch (Throwable ignored) {
             }
@@ -400,17 +191,6 @@ public final class Camera1Preview {
         }
     }
 
-    private static void applyCurrentMode(boolean initial) {
-        if (sCamera == null || sModes == null || sModes.length == 0) {
-            return;
-        }
-        int mode = sModes[0];
-        applyMode(sCamera, mode, initial);
-    }
-
-    /** 浮窗整体显示/隐藏：等画面就绪后再显示，避免出现“空窗口”。
-     *  用透明度而不是 INVISIBLE，保证 TextureView 的 SurfaceTexture 仍然正常创建；
-     *  隐藏期间加上 FLAG_NOT_TOUCHABLE，避免透明窗口拦截点击。 */
     private static void setRootVisible(boolean visible) {
         try {
             TextureView view = sTextureView;
@@ -521,68 +301,34 @@ public final class Camera1Preview {
         }
     }
 
-    private static void applyMode(Camera camera, int mode, boolean initial) {
+    private static boolean applyMode(Camera camera, int mode) {
+        if (SignalGate.shouldSuppress(sContext, sDirection)) {
+            return false;
+        }
         try {
-            if (sCameraId != 2) {
-                log("Camera1: 物理摄像头 id=" + sCameraId + "，不设置 AVM 视角");
-                return;
-            }
-            if (SignalGate.factoryActiveNow()) {
-                log("Camera1: 原厂 360/窄道全景占用中，跳过视角下发 display-mode=" + mode);
-                return;
-            }
             Camera.Parameters parameters = camera.getParameters();
-            if (parameters == null) {
-                return;
-            }
-            boolean viaVendor = false;
             try {
-                Method m = parameters.getClass().getMethod("setAvmDisplayMode", Integer.TYPE);
-                m.invoke(parameters, Integer.valueOf(mode));
-                viaVendor = true;
-            } catch (Throwable t) {
-                try {
-                    parameters.set("display-mode", String.valueOf(mode));
-                } catch (Throwable ignored) {
-                }
+                parameters.getClass().getMethod("setAvmDisplayMode", Integer.TYPE)
+                        .invoke(parameters, mode);
+            } catch (ReflectiveOperationException e) {
+                parameters.set("display-mode", Integer.toString(mode));
             }
-            try {
-                parameters.getClass().getMethod("setAvmOverlayWorkSt", Integer.TYPE)
-                        .invoke(parameters, Integer.valueOf(255));
-            } catch (Throwable ignored) {
-            }
-            try {
-                parameters.getClass().getMethod("setAvmOutMode", Integer.TYPE)
-                        .invoke(parameters, Integer.valueOf(0));
-            } catch (Throwable ignored) {
-            }
-            try {
-                parameters.getClass().getMethod("setAvmCalibration", Integer.TYPE)
-                        .invoke(parameters, Integer.valueOf(0));
-            } catch (Throwable ignored) {
-            }
-            if (initial || !sPreviewing) {
-                camera.setParameters(parameters);
-            }
-            boolean sent = sendCmdControl(camera, parameters);
-            log("Camera1: display-mode=" + mode + " vendorSet=" + viaVendor
-                    + " setCmdControlParameters=" + sent);
-            if (!sent && !initial) {
-                boolean wasPreviewing = sPreviewing;
-                if (wasPreviewing) {
-                    try {
-                        camera.stopPreview();
-                    } catch (Throwable ignored) {
-                    }
-                    sPreviewing = false;
-                }
-                camera.setParameters(parameters);
-                if (wasPreviewing) {
-                    startPreviewWhenReady();
-                }
-            }
-        } catch (Throwable t) {
-            log("Camera1: 设置视角异常: " + t);
+            setVendorParameter(parameters, "setAvmOverlayWorkSt", 255);
+            setVendorParameter(parameters, "setAvmOutMode", 0);
+            setVendorParameter(parameters, "setAvmCalibration", 0);
+            camera.setParameters(parameters);
+            return sendCmdControl(camera, parameters)
+                    || Integer.toString(mode).equals(camera.getParameters().get("display-mode"));
+        } catch (Exception e) {
+            log("设置 AVM 视角失败：" + e);
+            return false;
+        }
+    }
+
+    private static void setVendorParameter(Camera.Parameters parameters, String name, int value) {
+        try {
+            parameters.getClass().getMethod(name, Integer.TYPE).invoke(parameters, value);
+        } catch (ReflectiveOperationException ignored) {
         }
     }
 
@@ -608,116 +354,42 @@ public final class Camera1Preview {
         }
     }
 
-    private static void startPreviewWhenReady() {
-        sRetry = 0;
+    private static void startPreviewWhenReady(Camera camera, TextureView textureView) {
         MAIN.post(new Runnable() {
+            private int attempts;
+
             @Override
             public void run() {
-                if (sCamera == null) {
+                if (camera != sCamera || sTextureView != textureView) {
                     return;
                 }
-                SurfaceTexture surfaceTexture = sTextureView == null ? null : sTextureView.getSurfaceTexture();
-                if (surfaceTexture == null) {
-                    if (sRetry++ < 60) {
-                        MAIN.postDelayed(this, 50);
-                    } else {
-                        log("Camera1: 等待 SurfaceTexture 超时（约3秒）");
-                        setRootVisible(true);
-                    }
+                if (SignalGate.shouldSuppress(sContext, sDirection)) {
+                    SignalGate.requestHide("车机状态已变化，取消 AVM 预览");
                     return;
                 }
                 try {
-                    surfaceTexture.setDefaultBufferSize(sWidth, sHeight);
-                    sCamera.setPreviewTexture(surfaceTexture);
-                    sCamera.startPreview();
-                    sPreviewing = true;
-                    try {
-                        Camera.Size actual = sCamera.getParameters().getPreviewSize();
-                        log("Camera1: 预览已启动 " + actual.width + "x" + actual.height
-                                + " id=" + sCameraId + " dir=" + sDirection);
-                    } catch (Throwable t) {
-                        log("Camera1: 预览已启动 " + sWidth + "x" + sHeight + " id=" + sCameraId
-                                + " dir=" + sDirection);
+                    SurfaceTexture surface = textureView.getSurfaceTexture();
+                    if (surface != null) {
+                        surface.setDefaultBufferSize(sWidth, sHeight);
+                        camera.setPreviewTexture(surface);
+                        camera.startPreview();
+                        MAIN.postDelayed(() -> {
+                            if (camera == sCamera && !SignalGate.shouldSuppress(sContext, sDirection)) {
+                                setRootVisible(true);
+                            }
+                        }, 80);
+                        return;
                     }
-                    // 第一帧开始渲染后再显示浮窗，做到窗口和画面同步出现
-                    MAIN.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            setRootVisible(true);
-                        }
-                    }, 80L);
-                } catch (Throwable t) {
-                    sPreviewing = false;
-                    if (sRetry++ < 60) {
-                        MAIN.postDelayed(this, 50);
-                    } else {
-                        log("Camera1: 启动预览失败: " + t);
-                        // 预览始终起不来：把浮窗显示出来，避免留下一个看不见的窗口
-                        setRootVisible(true);
-                    }
+                } catch (Exception e) {
+                    log("启动 AVM 预览失败：" + e);
+                }
+                if (++attempts < 60) {
+                    MAIN.postDelayed(this, 50);
+                } else {
+                    SignalGate.requestHide("AVM 预览启动超时");
                 }
             }
         });
-    }
-
-    /** 首次打开后若 1.5 秒内没有帧，自动尝试下一个候选视角。 */
-    private static void logEnvironment(Context context) {
-        try {
-            log("环境: SDK=" + android.os.Build.VERSION.SDK_INT
-                    + " DEVICE=" + android.os.Build.DEVICE
-                    + " MODEL=" + android.os.Build.MODEL);
-        } catch (Throwable ignored) {
-        }
-        try {
-            int count = Camera.getNumberOfCameras();
-            log("Camera1: getNumberOfCameras()=" + count);
-            for (int i = 0; i < count; i++) {
-                try {
-                    Camera.CameraInfo info = new Camera.CameraInfo();
-                    Camera.getCameraInfo(i, info);
-                    log("Camera1: 系统摄像头 index=" + i + " facing=" + info.facing
-                            + " orientation=" + info.orientation);
-                } catch (Throwable t) {
-                    log("Camera1: getCameraInfo(" + i + ") 失败: " + t);
-                }
-            }
-        } catch (Throwable t) {
-            log("Camera1: getNumberOfCameras 失败: " + t);
-        }
-        try {
-            android.hardware.camera2.CameraManager manager =
-                    (android.hardware.camera2.CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-            if (manager != null) {
-                String[] ids = manager.getCameraIdList();
-                log("Camera2: getCameraIdList()=" + (ids == null ? 0 : ids.length)
-                        + (ids == null ? "" : " " + describeIds(ids)));
-            }
-        } catch (Throwable t) {
-            log("Camera2: getCameraIdList 失败: " + t);
-        }
-    }
-
-    private static String describeIds(String[] ids) {
-        StringBuilder builder = new StringBuilder();
-        for (int i = 0; i < ids.length && i < 20; i++) {
-            if (i > 0) {
-                builder.append(',');
-            }
-            builder.append(ids[i]);
-        }
-        return builder.toString();
-    }
-
-    private static boolean hasMethod(Class<?> cls, String name) {
-        try {
-            for (Method method : cls.getMethods()) {
-                if (name.equals(method.getName())) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
     }
 
     private static String describeSizes(List<Camera.Size> sizes) {

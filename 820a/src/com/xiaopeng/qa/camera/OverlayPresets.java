@@ -769,9 +769,9 @@ public final class OverlayPresets {
 
     /** 轮询关闭时，打灯联动/流媒体后视镜按钮置灰不可点。 */
     /** 运行状态 + ADB 授权状态合并显示。 */
-    /** 侧视浮窗是否允许显示：D 档或调试模式。 */
+    /** 侧视仅在新鲜车机状态允许时显示。 */
     public static boolean canShowSide(Context context) {
-        return isDebugMode(context) || SignalGate.isDriveNow();
+        return SignalGate.canUseCamera(context);
     }
 
     public static String buildStateText(Context context) {
