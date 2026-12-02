@@ -1419,3 +1419,15 @@
 -
 -    .line 1068
 +    # 车机运行时仅呈现实车 BSD 告警。
+--- a/smali_classes2/com/xiaopeng/qa/camera/OverlayPresets$10.smali
++++ b/smali_classes2/com/xiaopeng/qa/camera/OverlayPresets$10.smali
+@@ -61,0 +62,9 @@
++    # 启用轮询前读取当前设置，关闭时允许丢弃未保存的编辑。
++    if-eqz v0, :apply_polling
++    check-cast v1, Landroid/app/Activity;
++    invoke-static {v1}, Lcom/xiaopeng/qa/camera/AdbClient;->saveEndpoint(Landroid/app/Activity;)Z
++    move-result v2
++    if-nez v2, :apply_polling
++    return-void
++
++    :apply_polling

@@ -441,8 +441,12 @@ public final class OverlayPresets {
                 adbToggle.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View view) {
-                        boolean on = !isAdbPolling(view.getContext());
-                        setAdbPolling(view.getContext(), on);
+                        Activity settings = (Activity) view.getContext();
+                        boolean on = !isAdbPolling(settings);
+                        if (on && !AdbClient.saveEndpoint(settings)) {
+                            return;
+                        }
+                        setAdbPolling(settings, on);
                         updateAdbButton(view.getContext(), adbButtonRef);
                         applyPollingGate((Activity) view.getContext());
                         if (!on) {

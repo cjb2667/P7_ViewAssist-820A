@@ -299,7 +299,7 @@ public final class SignalGate {
                 if (!permissionsChecked && current == this) {
                     adb.grantPermissions(service);
                     permissionsChecked = true;
-                    Log.i(TAG, "ADB 已连接，车辆状态巡检已启动");
+                    Log.i(TAG, "ADB 已连接 " + adb.endpoint() + "，车辆状态巡检已启动");
                 }
             } catch (IOException | NumberFormatException e) {
                 adbAt = 0;

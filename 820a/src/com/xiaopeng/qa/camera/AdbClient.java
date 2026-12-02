@@ -1,11 +1,13 @@
 package com.xiaopeng.qa.camera;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.os.SystemClock;
 import android.util.AtomicFile;
+import android.widget.EditText;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -72,6 +74,38 @@ public final class AdbClient {
         int configuredPort = prefs.getInt("port", 5555);
         host = configuredHost.isEmpty() ? "127.0.0.1" : configuredHost;
         port = configuredPort >= 1 && configuredPort <= 65535 ? configuredPort : 5555;
+    }
+
+    /** 在启动服务前保存当前界面的地址及端口。 */
+    public static boolean saveEndpoint(Activity activity) {
+        int hostId = activity.getResources().getIdentifier("et_host", "id", activity.getPackageName());
+        int portId = activity.getResources().getIdentifier("et_port", "id", activity.getPackageName());
+        EditText hostField = activity.findViewById(hostId);
+        EditText portField = activity.findViewById(portId);
+        if (hostField == null || portField == null) {
+            return false;
+        }
+        int port;
+        try {
+            port = Integer.parseInt(portField.getText().toString().trim());
+        } catch (NumberFormatException e) {
+            port = 0;
+        }
+        if (port < 1 || port > 65535) {
+            portField.setError("请输入 1 至 65535 的 ADB 端口");
+            portField.requestFocus();
+            return false;
+        }
+        String host = hostField.getText().toString().trim();
+        activity.getSharedPreferences("cameraassist", 0).edit()
+                .putString("host", host.isEmpty() ? "127.0.0.1" : host)
+                .putInt("port", port)
+                .apply();
+        return true;
+    }
+
+    String endpoint() {
+        return host + ":" + port;
     }
 
     boolean matchesAddress(AdbClient other) {

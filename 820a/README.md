@@ -10,6 +10,10 @@
 
 ![主界面](docs/screenshots/ui.png)
 
+## v1.231
+
+打开「ADB 轮询」时立即保存当前「ADB 地址」和「ADB 端口」。车机使用自定义端口时，填入实际端口后可直接打开轮询进行配对。新版可覆盖安装本项目签名的 v1.230。
+
 ## v1.230
 
 打灯联动优先读取车身状态，采样后立即派发。相机占用及前台应用查询仍通过同一个 ADB 连接，并行执行。侧视浮窗收到首帧后直接显示。已安装本项目签名的 v1.229 可覆盖升级，保留设置及本机配对密钥。若从不同签名的旧 APK 迁移，需要先卸载旧 APK。
@@ -45,7 +49,7 @@
 ```
 src/com/xiaopeng/qa/camera/   本项目新增/重写的 Java 代码
 smali/com/xiaopeng/qa/camera/ 对基础 APK 的 smali 修改（服务、监控、主界面）
-tools/build.py                以仓库内 v1.228 APK 为基础构建 v1.230
+tools/build.py                以仓库内 v1.228 APK 为基础构建 v1.231
 docs/功能说明.md               完整功能与实现说明
 docs/screenshots/             界面截图
 release/                      已构建的 APK
@@ -59,7 +63,7 @@ release/                      已构建的 APK
 python3 820a/tools/build.py --sdk /path/to/android-sdk --apktool /path/to/apktool_3.0.3.jar
 ```
 
-Windows 可以用 `820a/tools/build.ps1` 传入相同参数。默认输出 `820a/out/P7_ViewAssist_820A_v1.230.apk`。构建签名材料默认保存在用户目录的 `.local/share/p7-viewassist-signing`，后续升级应复用同一签名目录。构建签名与车机上生成的 ADB 配对密钥相互独立。
+Windows 可以用 `820a/tools/build.ps1` 传入相同参数。默认输出 `820a/out/P7_ViewAssist_820A_v1.231.apk`。构建签名材料默认保存在用户目录的 `.local/share/p7-viewassist-signing`，后续升级应复用同一签名目录。构建签名与车机上生成的 ADB 配对密钥相互独立。
 
 ## 使用说明
 
@@ -78,7 +82,7 @@ Windows 可以用 `820a/tools/build.ps1` 传入相同参数。默认输出 `820a
 - 使用需要车机已开启 ADB 与悬浮窗权限；请自行评估风险。
 - 因使用本项目造成的问题，作者不承担责任。
 - 上游项目未提供开源许可证，本分支不主张对上游代码的所有权；如涉及版权问题请联系删除。
-- `release/` 中的 v1.228 是历史构建基线。v1.230 APK 不含 ADB 私钥资源。
+- `release/` 中的 v1.228 是历史构建基线。v1.231 APK 不含 ADB 私钥资源。
 
 ## 致谢
 
@@ -95,5 +99,5 @@ XPeng P7 **820A** head unit (Android 9). It adds turn-signal side-view overlays,
 a streaming rear-view mirror, BSD (blind-spot) warnings, rotation/mirror toggles,
 window presets, an ADB polling master switch and CPU optimisations.
 
-The v1.230 build patches the checked-in v1.228 base, removes the shared ADB key, and injects edited Java helpers.
+The v1.231 build patches the checked-in v1.228 base, removes the shared ADB key, and injects edited Java helpers.
 For personal/educational use only. Non-commercial. Use at your own risk.
